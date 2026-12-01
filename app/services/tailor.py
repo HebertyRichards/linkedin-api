@@ -79,7 +79,10 @@ class TailoredFile:
     resume: TailoredResume  # what the file holds (for Gupy: only what its ranking reads)
     attachment: Attachment  # the PDF; for a Gupy job, the text to type into its form fields instead
     assessment: Assessment | None = None  # the job scored against this resume; None: not scored (LLM down)
+    standard: bool = False  # BR-006: the tailored one scored below the base, so this holds the base resume
 
+
+_STANDARD = TailorChoice(resumo="", destaques=[], projeto="", habilidades=[])
 
 # The score of a job against another resume (JobAssessor.score_resume).
 ResumeScorer = Callable[[Job, JobDetails, Resume], Awaitable[Assessment | None]]
@@ -223,7 +226,7 @@ class ResumeTailor:
     def cached(self, job: Job) -> TailoredFile | None:
         return self._cache.get(job.key)
 
-    async def tailor(self, job: Job, details: JobDetails) -> TailoredFile | None:
+    async def tailor(self, job: Job, details: JobDetails, base: Assessment | None = None) -> TailoredFile | None:
         cached = self._cache.get(job.key)
         if cached is not None:
             return cached
@@ -238,7 +241,27 @@ class ResumeTailor:
             logger.warning("Tailored resume of %s unusable: %d error(s)", job.key, e.error_count())
             return None
         known = self._resume.prompt_text(self._today())
-        tailored = build_tailored(self._resume, choice, details.description, known, job.title)
+        built = await self._file(job, build_tailored(self._resume, choice, details.description, known, job.title))
+        if built is None:
+            return None
+        tailored, attachment = built
+        scored = await self._score(job, details, _as_resume(self._resume, tailored)) if self._score else None
+        standard = base is not None and scored is not None and scored.score < base.score
+        if standard:
+            logger.info("Tailored resume of %s scored below the base one: the base resume goes", job.key)
+            built = await self._file(
+                job, build_tailored(self._resume, _STANDARD, details.description, known, job.title)
+            )
+            if built is None:
+                return None
+            (tailored, attachment), scored = built, None
+        result = TailoredFile(resume=tailored, attachment=attachment, assessment=scored, standard=standard)
+        if len(self._cache) >= _CACHE_SIZE:
+            del self._cache[next(iter(self._cache))]
+        self._cache[job.key] = result
+        return result
+
+    async def _file(self, job: Job, tailored: TailoredResume) -> tuple[TailoredResume, Attachment] | None:
         try:
             # Gupy takes no file: its ranking reads only the typed fields, so the job gets their text, no PDF.
             if job.source == "gupy":
@@ -259,13 +282,7 @@ class ResumeTailor:
             # A render bug must not fail the cycle: the job would be retried, and fail, every cycle.
             logger.exception("Tailored file of %s could not be rendered", job.key)
             return None
-        # The job's score is against the base resume; this one tells what the file sent is worth for it.
-        scored = await self._score(job, details, _as_resume(self._resume, tailored)) if self._score else None
-        result = TailoredFile(resume=tailored, attachment=attachment, assessment=scored)
-        if len(self._cache) >= _CACHE_SIZE:
-            del self._cache[next(iter(self._cache))]
-        self._cache[job.key] = result
-        return result
+        return tailored, attachment
 
 
 class Tailor(Protocol):
@@ -273,6 +290,7 @@ class Tailor(Protocol):
         """The file already built for this job, so a retry needs no job page and no LLM call."""
         ...
 
-    async def tailor(self, job: Job, details: JobDetails) -> TailoredFile | None:
-        """None when it could not be built: the email goes without the attachment."""
+    async def tailor(self, job: Job, details: JobDetails, base: Assessment | None = None) -> TailoredFile | None:
+        """`base`: the job's score against the base resume. None when it could not be built: the email goes
+        without the attachment."""
         ...

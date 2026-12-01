@@ -347,7 +347,7 @@ class Watcher:
                 continue
             scores[job.key] = assessment
             if assessment.score >= MIN_SCORE and assessment.workplace != "onsite":
-                resume = await self._tailored(job, details, pages)
+                resume = await self._tailored(job, details, pages, assessment)
                 if resume is not None:
                     tailored[job.key] = resume
         onsite = {key for key, assessment in scores.items() if assessment.workplace == "onsite"}
@@ -399,7 +399,9 @@ class Watcher:
         del self._page_failures[job.key]
         return True
 
-    async def _tailored(self, job: Job, details: JobDetails | None, pages: _Pages) -> TailoredFile | None:
+    async def _tailored(
+        self, job: Job, details: JobDetails | None, pages: _Pages, base: Assessment
+    ) -> TailoredFile | None:
         if self._tailor is None:
             return None
         if details is None:  # the score came from the cache: the file built then, or the page to build one now
@@ -409,7 +411,7 @@ class Watcher:
             details = await self._page(job, pages)  # scored without a file (/vagas, or the LLM was down)
             if details is None or details.closed:
                 return None
-        return await self._tailor.tailor(job, details)
+        return await self._tailor.tailor(job, details, base)
 
     async def _notify(self, jobs: list[Job], now: datetime) -> None:
         batch = await self._assess(jobs, now)

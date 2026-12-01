@@ -195,7 +195,7 @@ class FakeTailor:
     def cached(self, job: Job) -> TailoredFile | None:
         return None
 
-    async def tailor(self, job: Job, details: JobDetails) -> TailoredFile | None:
+    async def tailor(self, job: Job, details: JobDetails, base: Assessment | None = None) -> TailoredFile | None:
         self.calls.append(job.key)
         if self._down:
             return None

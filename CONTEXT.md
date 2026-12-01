@@ -66,7 +66,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** depois do ajuste, o mesmo modelo da nota dá uma segunda nota ao que vai no anexo, e a mensagem mostra as
   duas: a segunda com a diferença para a base, o motivo e o que ainda falta. Só a nota base decide o envio. Com a IA
-  fora nessa hora, a vaga sai sem a segunda nota.
+  fora nessa hora, a vaga sai sem a segunda nota. Se a segunda nota ficar abaixo da base, o anexo é o currículo
+  padrão (resumo, ordem, projeto e habilidades da base), e a mensagem diz isso em vez de mostrar a nota menor.
 - **Why:** quem recebe precisa saber quanto vale o arquivo enviado e o que melhorar. O ajuste só escolhe e reordena o
   que o currículo já tem: o que ainda falta depois dele falta no próprio currículo, e uma diferença grande entre as
   duas notas é ruído da IA, não uma melhora.
@@ -268,7 +269,7 @@ _Avoid_: lida, enviada
 A nota de 0 a 100 da vaga contra o currículo base; decide o envio.
 
 **Nota do currículo ajustado**:
-A nota da mesma vaga contra o que vai no anexo; só informa.
+A nota da mesma vaga contra o que vai no anexo; só informa. Abaixo da nota base, vai o currículo padrão.
 
 **Currículo base**:
 O YAML de `RESUME_FILE` ou `RESUME_YAML`, sem o bloco `contato` quando vai para a IA.

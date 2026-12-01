@@ -281,6 +281,35 @@ async def test_the_tailored_resume_gets_its_own_score_shown_next_to_the_base_one
     assert "ajustado:" not in job_message([job(1)], {job(1).key: assessment(55)}, {job(1).key: zero}).text
 
 
+@pytest.mark.parametrize(("after", "standard"), [(50, True), (55, False)])
+async def test_a_tailored_resume_scored_below_the_base_one_goes_as_the_base_resume(
+    resume: Resume, contact: Contact, after: int, standard: bool
+) -> None:
+    async def score(job: Job, details: JobDetails, scored: Resume) -> Assessment | None:
+        return assessment(after)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = choice(habilidades=["Kafka"]).model_dump_json()
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        tailor = ResumeTailor(chat, resume, contact, today=lambda: TODAY, score=score)
+        result = await tailor.tailor(job(1), DETAILS, assessment(55))
+
+    assert result is not None and result.standard is standard
+    assert result.attachment.content.startswith(b"%PDF")
+    message = job_message([job(1)], {job(1).key: assessment(55)}, {job(1).key: result}).text
+    if standard:
+        # BR-006: the base summary and skill order, and no lower score shown.
+        assert result.resume.resumo == resume.resumo and result.resume.habilidades[0] != "Kafka"
+        assert result.assessment is None and "ajustado:" not in message
+        assert "Currículo padrão em anexo: Curriculo-Acme.pdf" in message
+    else:
+        # A tie keeps the tailored resume.
+        assert result.resume.habilidades[0] == "Kafka" and "ajustado: 55/100 (+0)" in message
+
+
 async def test_a_tailored_resume_left_unscored_still_goes_without_the_second_score(
     resume: Resume, contact: Contact
 ) -> None:
