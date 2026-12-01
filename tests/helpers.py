@@ -12,6 +12,7 @@ from app.services.dispatcher import Dispatcher
 from app.services.llm import ChatClient
 from app.services.tailor import TailoredFile
 from app.services.watcher import Watcher
+from app.services.workplace import WorkplaceFilter
 from app.state.seen_store import SeenStore
 
 WHATSAPP: dict[str, object] = {
@@ -237,6 +238,7 @@ def make_watcher(
     searches: list[str] | None = None,
     assessor: FakeAssessor | None = None,
     tailor: FakeTailor | None = None,
+    workplaces: WorkplaceFilter | None = None,
 ) -> Watcher:
     """Without an assessor every job scores 80: it goes out. Several sources: `None` and `sources=[...]`."""
     return Watcher(
@@ -251,4 +253,5 @@ def make_watcher(
         clock=clock or Clock(),
         assessor=assessor or FakeAssessor({}, default=assessment(80)),
         tailor=tailor,
+        workplaces=workplaces or WorkplaceFilter(),
     )

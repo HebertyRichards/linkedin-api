@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services.workplace import ANYWHERE, STATES, WorkplaceFilter
+
 Channel = Literal["email", "whatsapp", "telegram"]
 
 MAX_SEARCHES = 3
@@ -36,6 +38,10 @@ class Settings(BaseSettings):
     job_location: str = Field(..., min_length=2)
     poll_interval_seconds: int = Field(default=1800, ge=60)
     state_file: str = Field(default="")
+    # BR-001: which workplaces go out. States by code (SP,RJ); BR is anywhere in Brazil; empty is never.
+    workplace_remote: bool = Field(default=True)
+    workplace_hybrid_in: str = Field(default=ANYWHERE)
+    workplace_onsite_in: str = Field(default="")
 
     resend_api_key: SecretStr = Field(default=SecretStr(""))
     email_to: str = Field(default="")
@@ -81,6 +87,15 @@ class Settings(BaseSettings):
         if not 1 <= len(searches) <= MAX_SEARCHES:
             raise ValueError(f"must hold 1 to {MAX_SEARCHES} searches separated by commas")
         return ",".join(searches)
+
+    @field_validator("workplace_hybrid_in", "workplace_onsite_in")
+    @classmethod
+    def _states(cls, v: str) -> str:
+        codes = {part.strip().upper() for part in v.split(",") if part.strip()}
+        unknown = codes - STATES.keys() - {ANYWHERE}
+        if unknown:
+            raise ValueError(f"must be state codes such as SP,RJ or {ANYWHERE}; unknown: {', '.join(sorted(unknown))}")
+        return ",".join(sorted(codes))
 
     @field_validator("email_to", "email_from")
     @classmethod
@@ -144,6 +159,8 @@ class Settings(BaseSettings):
                 "TELEGRAM_CHAT_ID": self.telegram_chat_id,
             },
         }
+        if not (self.workplace_remote or self.workplace_hybrid_in or self.workplace_onsite_in):
+            raise ValueError("no workplace is wanted: set WORKPLACE_REMOTE, WORKPLACE_HYBRID_IN or WORKPLACE_ONSITE_IN")
         resume_sources = sum(map(bool, (self.resume_file, self.resume_yaml.get_secret_value())))
         if resume_sources > 1:
             raise ValueError("set RESUME_FILE or RESUME_YAML, not both")
@@ -185,6 +202,14 @@ class Settings(BaseSettings):
         if self.telegram_bot_token.get_secret_value() and self.telegram_chat_id:
             configured.append("telegram")
         return sorted(configured, key=lambda name: name != self.notify_primary)
+
+    @property
+    def workplaces(self) -> WorkplaceFilter:
+        return WorkplaceFilter(
+            remote=self.workplace_remote,
+            hybrid_in=frozenset(filter(None, self.workplace_hybrid_in.split(","))),
+            onsite_in=frozenset(filter(None, self.workplace_onsite_in.split(","))),
+        )
 
     @property
     def llm_fallback_enabled(self) -> bool:

@@ -37,7 +37,7 @@ def _resume_lines(tailored: TailoredFile | None, assessment: Assessment | None =
     """A preview of what the tailored resume leads with; the full one is the attached file (a Gupy job: the text
     to paste into its form, no PDF)."""
     if tailored is None:
-        due = assessment is not None and assessment.score >= MIN_SCORE and assessment.workplace != "onsite"
+        due = assessment is not None and assessment.score >= MIN_SCORE
         return [RESUME_DOWN] if due else []
     resume = tailored.resume
     top = [item.texto for job in resume.experiencias for item in job.destaques][:3]

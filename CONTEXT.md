@@ -11,12 +11,20 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### Nota e envio
 
-### BR-001: Só sai vaga com nota 50 ou mais, fora presencial
+### BR-001: Só sai vaga com nota 50 ou mais, no modelo de trabalho escolhido
 
-- **Rule:** uma vaga com nota abaixo de 50, presencial ou encerrada é marcada como vista e nunca sai, em nenhum
-  canal. A nota que decide é a do currículo base.
-- **Why:** o aviso tem que valer a candidatura; marcar a descartada evita gastar a cota da IA com ela de novo.
-- **Enforced in:** `MIN_SCORE` em `app/services/tailor.py`; `Watcher._assess` em `app/services/watcher.py`.
+- **Rule:** uma vaga com nota abaixo de 50, fora do modelo de trabalho escolhido ou encerrada é marcada como vista e
+  nunca sai, em nenhum canal. A nota que decide é a do currículo base. O modelo de trabalho é configurado assim:
+  - `WORKPLACE_REMOTE` (padrão `true`) aceita vaga remota de qualquer lugar;
+  - `WORKPLACE_HYBRID_IN` (padrão `BR`) e `WORKPLACE_ONSITE_IN` (padrão vazio) listam as siglas dos estados
+    (`SP,RJ`) onde vaga híbrida ou presencial é aceita; `BR` é qualquer lugar do Brasil e vazio é nunca;
+  - o estado vem do local da vaga (`Campinas, SP`, `São Paulo, São Paulo, Brazil`). Vaga híbrida ou presencial
+    cujo estado não dá para ler (só `Brazil`) é descartada;
+  - vaga em que a IA não achou o modelo de trabalho (`unknown`) passa.
+- **Why:** o aviso tem que valer a candidatura; marcar a descartada evita gastar a cota da IA com ela de novo. O
+  modelo de trabalho por estado deixa aceitar híbrido perto de casa e só remoto longe.
+- **Enforced in:** `MIN_SCORE` em `app/services/tailor.py`; `Watcher._assess` em `app/services/watcher.py`;
+  `WorkplaceFilter` em `app/services/workplace.py`.
 - **Exceptions:** o `/vagas` lista qualquer nota (BR-015).
 
 ### BR-002: Vaga sem nota espera

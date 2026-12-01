@@ -87,6 +87,16 @@ def test_searches_are_trimmed_and_capped() -> None:
         make_settings(job_keywords="a,b,c,d")
 
 
+def test_workplace_states_are_codes_and_something_is_wanted() -> None:
+    workplaces = make_settings(workplace_hybrid_in=" sp, rj ,").workplaces
+    assert workplaces.remote and workplaces.hybrid_in == {"RJ", "SP"} and workplaces.onsite_in == frozenset()
+    assert make_settings().workplaces.hybrid_in == {"BR"}
+    with pytest.raises(ValidationError, match="unknown: SAO PAULO"):
+        make_settings(workplace_hybrid_in="Sao Paulo")
+    with pytest.raises(ValidationError, match="no workplace is wanted"):
+        make_settings(workplace_remote=False, workplace_hybrid_in="", workplace_onsite_in="")
+
+
 def test_poll_interval_has_a_floor() -> None:
     with pytest.raises(ValidationError):
         make_settings(poll_interval_seconds=59)

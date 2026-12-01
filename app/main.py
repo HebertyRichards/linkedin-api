@@ -72,6 +72,7 @@ async def run(settings: Settings, profile: tuple[Resume, Contact]) -> None:
             interval_seconds=settings.poll_interval_seconds,
             assessor=assessor,
             tailor=tailor,
+            workplaces=settings.workplaces,
             heartbeat=watchdog.beat,
         )
         logger.info(

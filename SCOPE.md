@@ -65,7 +65,8 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - O primeiro ciclo de cada busca não envia nada (baseline).
   - Nenhum resumo sai nas primeiras 6 horas depois do boot.
 - **Nota e envio**
-  - Vaga abaixo de 50, presencial ou encerrada não chega em canal nenhum.
+  - Vaga abaixo de 50, fora do modelo de trabalho escolhido (presencial, por padrão) ou encerrada não chega em canal
+    nenhum.
   - Vaga 50+ chega com as duas notas e com o currículo ajustado (o texto da Gupy, numa vaga da Gupy).
   - Com o principal fora (breaker aberto, ou WhatsApp sem `open`), o aviso chega pela reserva no mesmo ciclo.
   - Com todos os canais fora, nada é marcado, e o próximo ciclo reenvia.

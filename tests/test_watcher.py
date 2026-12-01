@@ -9,6 +9,7 @@ from app.errors import ChannelUnavailableError, SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.services.dispatcher import Dispatcher
 from app.services.messages import RESUME_DOWN, job_message
+from app.services.workplace import WorkplaceFilter
 from app.state.seen_store import SeenStore
 from app.utils.search_query import excluded_terms, is_excluded
 from tests.helpers import (
@@ -435,6 +436,40 @@ async def test_only_jobs_from_50_up_go_out_best_first_and_on_site_ones_never() -
     assert "Falta: Kubernetes" in email.sent[0].text
     assert store.is_seen(job(2).key) and store.is_seen(job(4).key)
     assert not store.is_seen(job(5).key)
+
+
+async def test_hybrid_goes_out_only_in_the_wanted_states_and_on_site_when_asked() -> None:
+    email = FakeNotifier("email")
+    store = SeenStore(None)
+    tailor = FakeTailor()
+    jobs = [
+        Job(id="4400000001", title="Dev 1", location="Campinas, SP"),
+        Job(id="4400000002", title="Dev 2", location="Recife, PE"),
+        Job(id="4400000003", title="Dev 3", location="Rio de Janeiro, RJ"),
+        Job(id="4400000004", title="Dev 4", location="Brazil"),
+    ]
+    scores = {
+        jobs[0].key: assessment(70, "hybrid"),
+        jobs[1].key: assessment(90, "hybrid"),
+        jobs[2].key: assessment(80, "onsite"),
+        jobs[3].key: assessment(60, "remote"),
+    }
+    workplaces = WorkplaceFilter(remote=True, hybrid_in=frozenset({"SP"}), onsite_in=frozenset({"RJ"}))
+    watcher = make_watcher(
+        FakeSource([[], jobs]),
+        [email],
+        store=store,
+        assessor=FakeAssessor(scores),
+        tailor=tailor,
+        workplaces=workplaces,
+    )
+
+    await watcher.cycle()
+    await watcher.cycle()
+
+    assert [message.keys for message in email.sent] == [(jobs[2].key,), (jobs[0].key,), (jobs[3].key,)]
+    assert tailor.calls == [jobs[0].key, jobs[2].key, jobs[3].key]
+    assert store.is_seen(jobs[1].key)
 
 
 async def test_job_page_down_holds_the_job_until_it_can_be_scored() -> None:

@@ -13,6 +13,7 @@ from app.services.assessor import Assessor
 from app.services.dispatcher import Dispatcher
 from app.services.messages import MAX_PER_MESSAGE, batches, job_message, source_down_message
 from app.services.tailor import MIN_SCORE, Tailor, TailoredFile
+from app.services.workplace import WorkplaceFilter
 from app.sources.base import JobSource
 from app.state.seen_store import SeenStore
 from app.utils.search_query import excluded_terms, is_excluded
@@ -39,6 +40,7 @@ LIST_SIZE = 20
 _MAX_PAGE_FAILURES = 3
 # Bound for the failure counts; past it they are forgotten (worst case a broken page gets 3 more tries).
 _FAILURES_LIMIT = 1000
+_ANY_BUT_ONSITE = WorkplaceFilter()
 
 
 def _interleaved(answered: list[list[Job]]) -> list[Job]:
@@ -107,12 +109,14 @@ class Watcher:
         job_page_spacing: tuple[float, float] = (5.0, 10.0),
         clock: Callable[[], datetime] = _utc_now,
         tailor: Tailor | None = None,
+        workplaces: WorkplaceFilter = _ANY_BUT_ONSITE,
         heartbeat: Callable[[], None] = lambda: None,
     ) -> None:
         self._sources = {source.name: source for source in sources}
         self._heartbeat = heartbeat
         self._assessor = assessor
         self._tailor = tailor
+        self._workplaces = workplaces
         self._dispatcher = dispatcher
         self._store = store
         self._searches = list(searches)
@@ -319,13 +323,15 @@ class Watcher:
     async def _assess(self, jobs: list[Job], now: datetime) -> _Batch:
         """Scores each job and keeps the ones scored MIN_SCORE or more, best first, each with its tailored resume.
 
-        Low-scored, on-site and closed jobs are dropped and marked as seen: they never go out. A job without a
-        score (job page or LLM down) is pending: neither sent nor marked, so the next run scores it. Only a job
-        page that keeps failing without a block gives up after _MAX_PAGE_FAILURES, so it cannot fill every digest.
+        Low-scored, unwanted-workplace (BR-001) and closed jobs are dropped and marked as seen: they never go out.
+        A job without a score (job page or LLM down) is pending: neither sent nor marked, so the next run scores it.
+        Only a job page that keeps failing without a block gives up after _MAX_PAGE_FAILURES, so it cannot fill every
+        digest.
         """
         scores: dict[str, Assessment] = {}
         tailored: dict[str, TailoredFile] = {}
         closed: set[str] = set()
+        unwanted: set[str] = set()
         pending = 0
         pages = _Pages()
         for job in jobs:
@@ -346,21 +352,22 @@ class Watcher:
                 pending += 1
                 continue
             scores[job.key] = assessment
-            if assessment.score >= MIN_SCORE and assessment.workplace != "onsite":
+            if not self._workplaces.accepts(assessment.workplace, job.location):
+                unwanted.add(job.key)
+            elif assessment.score >= MIN_SCORE:
                 resume = await self._tailored(job, details, pages, assessment)
                 if resume is not None:
                     tailored[job.key] = resume
-        onsite = {key for key, assessment in scores.items() if assessment.workplace == "onsite"}
-        low = {key for key, assessment in scores.items() if assessment.score < MIN_SCORE} - onsite
-        dropped = low | onsite | closed
+        low = {key for key, assessment in scores.items() if assessment.score < MIN_SCORE} - unwanted
+        dropped = low | unwanted | closed
         if dropped:
             self._store.mark(dropped, now)
             await self._store.save()
             logger.info(
-                "Dropped %d job(s) scored below %d, %d on-site and %d closed",
+                "Dropped %d job(s) scored below %d, %d outside the wanted workplace and %d closed",
                 len(low),
                 MIN_SCORE,
-                len(onsite),
+                len(unwanted),
                 len(closed),
             )
         if pending:
