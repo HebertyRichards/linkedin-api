@@ -16,6 +16,7 @@ Quem usa lê o aviso e se candidata por conta própria.
   Himalayas e Workable (ADR 0002, ADR 0007).
 - **Dar nota** de 0 a 100 a cada vaga nova com uma IA, e descartar as que não valem o aviso (ADR 0005).
 - **Ajustar o currículo** à vaga: PDF para as fontes que pedem arquivo, texto dos campos para a Gupy (ADR 0008).
+- **Traduzir o currículo ajustado** para o idioma da vaga, quando ele não é o do YAML (ADR 0011).
 - **Avisar** por email (Resend), WhatsApp (Evolution) ou Telegram (Bot API), com principal e reserva (ADR 0006).
 - **Resumo periódico** de vagas de qualquer data e **comandos** no Telegram (`/resumo`, `/vagas`, `/status`).
 - **Lembrar o que já foi tratado**, em memória ou num arquivo (ADR 0004).
@@ -68,6 +69,7 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Vaga abaixo de 50, fora do modelo de trabalho escolhido (presencial, por padrão) ou encerrada não chega em canal
     nenhum.
   - Vaga 50+ chega com as duas notas e com o currículo ajustado (o texto da Gupy, numa vaga da Gupy).
+  - Vaga 50+ em outro idioma chega com o anexo nesse idioma, ou no idioma do YAML com "Tradução indisponível".
   - Com o principal fora (breaker aberto, ou WhatsApp sem `open`), o aviso chega pela reserva no mesmo ciclo.
   - Com todos os canais fora, nada é marcado, e o próximo ciclo reenvia.
   - Com `STATE_FILE`, um restart não reenvia vaga já avisada.

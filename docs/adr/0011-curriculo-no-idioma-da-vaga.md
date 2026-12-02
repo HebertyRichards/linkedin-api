@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 type: business-rule
 ---
 
@@ -68,10 +68,11 @@ confere a tradução antes de imprimir; se ela falhar, o anexo sai no idioma do 
   da nota continuam em português, porque vão para a mensagem, e a mensagem é em português. A proibição de nível de
   senioridade no resumo é dita pela ideia ("never state a seniority level, in any language"), não por uma lista de
   palavras em português.
-- **Rótulos do PDF** (títulos das seções, meses, "Atual"): para o idioma do YAML, uma tabela no código com os idiomas
+- **Rótulos do PDF** (títulos das seções e "Atual"): para o idioma do YAML, uma tabela no código com os idiomas
   mais comuns, e um bloco `rotulos` no YAML para os outros (obrigatório quando o código não tem o idioma; sobrescreve
-  a tabela quando presente). Para o idioma de destino, vêm da tradução, conferidos por tamanho. A data de criação
-  continua fixa (BR-019).
+  a tabela quando presente). Para o idioma de destino, a tabela, ou a tradução quando a tabela não tem o idioma,
+  conferidos por tamanho. Os meses vêm de uma tabela por idioma; um idioma sem ela imprime a data como `MM/AAAA`. A
+  data de criação continua fixa (BR-019).
 - **Gupy:** segue a mesma regra para o conteúdo; os rótulos do texto ("Empresa:", "Cargo:") seguem o formulário da
   Gupy, que é em português (ADR 0008).
 - **Mensagem:** continua em português e diz o idioma do anexo. A nota mostrada é a do currículo no idioma do YAML.

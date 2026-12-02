@@ -19,6 +19,7 @@ from app.services.assessor import JobAssessor
 from app.services.commands import Commands
 from app.services.dispatcher import Dispatcher
 from app.services.llm import build_chats
+from app.services.resume_pdf import LABEL_KEYS, labels_for, unprintable_fields
 from app.services.tailor import ResumeTailor
 from app.services.watcher import DIGEST_EVERY, INTERVAL_JITTER, Watcher
 from app.sources.base import JobSource
@@ -112,7 +113,17 @@ def stall_after(interval_seconds: int) -> float:
 
 def _profile(settings: Settings) -> tuple[Resume, Contact]:
     text = settings.resume_yaml.get_secret_value() or read_resume_file(Path(settings.resume_file))
-    return parse_resume(text), parse_contact(text)
+    resume, contact = parse_resume(text), parse_contact(text)
+    # Errors name fields, never content: the resume is personal data.
+    missing = sorted(LABEL_KEYS - labels_for(resume).keys())
+    if missing:
+        raise RuntimeError(
+            f"the resume language {resume.idioma} has no built-in PDF labels: add rotulos with {', '.join(missing)}"
+        )
+    unprintable = [*unprintable_fields(resume.model_dump()), *unprintable_fields(contact.model_dump(), "contato")]
+    if unprintable:
+        raise RuntimeError(f"the resume has characters the PDF font cannot print in: {', '.join(unprintable)}")
+    return resume, contact
 
 
 def _ai_services(

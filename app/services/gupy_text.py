@@ -3,16 +3,18 @@ Habilidades fields (not the PDF) and has no projects field, so every project goe
 labelled for what it is: a client's name for freelance work, "Projeto próprio" for a personal one."""
 
 from app.schemas.resume import Project, Resume, TailoredResume
-from app.services.resume_pdf import month_label
+from app.services.resume_pdf import LABELS, month_label
 
 # The skills field takes up to 30, as seen on its form (not published by Gupy).
 MAX_SKILLS = 30
 _MISSING = "(preencha: o currículo não tem a data)"
+# Gupy's form is in Portuguese, whatever the language of the text typed into it.
+_CURRENT = LABELS["pt"]["atual"]
 
 
 def _item(empresa: str, cargo: str, inicio: str | None, fim: str | None, lines: list[str]) -> str:
     period = (
-        [f"Início: {month_label(inicio)}", f"Fim: {month_label(fim)}"]
+        [f"Início: {month_label(inicio, 'pt', _CURRENT)}", f"Fim: {month_label(fim, 'pt', _CURRENT)}"]
         if inicio
         else [f"Início: {_MISSING}", f"Fim: {_MISSING}"]
     )

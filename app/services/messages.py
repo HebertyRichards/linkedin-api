@@ -11,6 +11,7 @@ from app.services.tailor import MIN_SCORE, TailoredFile
 SINGLE_LIMIT = 3
 MAX_PER_MESSAGE = 10
 RESUME_DOWN = "Currículo ajustado indisponível no momento."
+UNTRANSLATED = "Tradução indisponível: o currículo vai no idioma original."
 
 
 def batches(jobs: Sequence[Job]) -> list[list[Job]]:
@@ -53,8 +54,10 @@ def _resume_lines(tailored: TailoredFile | None, assessment: Assessment | None =
         score.append(f"Nota com o {held} ajustado: {after.score}/100{diff}: {after.reasons}")
         if after.gaps:
             score.append("Ainda falta: " + ", ".join(after.gaps))
+    language = f" ({tailored.translated_to.upper()})" if tailored.translated_to else ""
     return [
-        f"{kind} em anexo: {tailored.attachment.filename}",
+        f"{kind} em anexo{language}: {tailored.attachment.filename}",
+        *([UNTRANSLATED] if tailored.untranslated else []),
         *score,
         *([f"Resumo: {clip(resume.resumo, 220)}"] if resume.resumo else []),
         "Destaques: " + "; ".join(clip(text, 90) for text in top),

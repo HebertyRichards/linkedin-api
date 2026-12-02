@@ -1,9 +1,11 @@
 # ruff: noqa: T201  (a CLI: printing is its output)
 """Bench: each job's score against the base resume next to its score against the tailored file, on real jobs,
-with what is still missing after tailoring and the gaps most jobs ask for.
+with the job's language (and the attachment's, when translated), what is still missing after tailoring and the
+gaps most jobs ask for.
 
 Reads .env like the worker (LLM key, searches, location) and uses its first search on LinkedIn and Gupy.
-Spends quota: 1 LLM call per job, 3 per job scored MIN_SCORE or more. Nothing is sent and nothing is marked.
+Spends quota: 1 LLM call per job, 3 per job scored MIN_SCORE or more (4 when translated). Nothing is sent and
+nothing is marked.
 Run from the repo root: venv/Scripts/python.exe -m scripts.bench_scores [jobs per source, default 5]
 """
 
@@ -50,10 +52,14 @@ async def bench(limit: int) -> None:
                 if base is None:
                     print(f"{source.name} {job.title}: sem nota (IA fora)")
                     continue
-                tailored = await tailor.tailor(job, details) if base.score >= MIN_SCORE else None
+                tailored = await tailor.tailor(job, details, base) if base.score >= MIN_SCORE else None
                 after = tailored.assessment if tailored else None
                 shown = "-" if after is None else f"{after.score} ({after.score - base.score:+d})"
-                print(f"{source.name:8} base {base.score:3} | ajustado {shown:10} | {job.title}")
+                print(
+                    f"{source.name:8} base {base.score:3} | ajustado {shown:10} | {base.language or '?'} | {job.title}"
+                )
+                if tailored is not None and (tailored.translated_to or tailored.untranslated):
+                    print(f"{'':8} anexo: {tailored.translated_to or 'tradução falhou, idioma do currículo'}")
                 if after is not None:
                     deltas.append(after.score - base.score)
                     missing.update(gap.casefold() for gap in after.gaps)

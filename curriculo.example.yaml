@@ -13,6 +13,19 @@ contato:
   cidade: São Paulo, SP
 
 titulo: Desenvolvedora Full Stack
+# ISO 639-1 code of the language this file is written in (pt, en, es, de...). The resume is tailored and
+# scored in it; a job in another language gets the attachment translated to that language.
+idioma: pt
+# PDF labels: needed only for a language without built-in ones (pt, en, es, fr, de, it).
+# rotulos:
+#   resumo: Resumo
+#   experiencia: Experiência
+#   projetos: Projetos
+#   formacao: Formação
+#   habilidades: Habilidades
+#   idiomas: Idiomas
+#   tecnologias: Tecnologias
+#   atual: Atual
 idiomas: [Português (nativo), Inglês (B1)]
 perfil_busca:
   niveis: [Júnior, Pleno]

@@ -9,7 +9,7 @@ from app.schemas.job import Assessment, Job, JobDetails
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
 from app.services.gupy_text import MAX_SKILLS, gupy_text
 from app.services.messages import job_message
-from app.services.resume_pdf import _latin1, render_pdf
+from app.services.resume_pdf import LABELS, _latin1, render_pdf
 from app.services.tailor import (
     ResumeTailor,
     TailorChoice,
@@ -69,7 +69,7 @@ def test_with_every_project_fixed_all_of_them_stay(resume: Resume) -> None:
     result = build_tailored(fixed, choice(projeto=""), "Vaga com Go.", fixed.prompt_text(TODAY))
 
     assert [p.id for p in result.projetos] == ["clima", "feira", "horta"]
-    assert 'nenhum (responda projeto "")' in _choices_text(fixed)
+    assert 'none (answer projeto "")' in _choices_text(fixed)
 
 
 def test_skills_are_only_the_resume_ones_and_on_demand_only_when_the_job_names_them(resume: Resume) -> None:
@@ -125,8 +125,8 @@ def test_filename_is_plain_ascii() -> None:
 def test_pdf_renders_llm_punctuation_and_is_the_same_every_time(resume: Resume, contact: Contact) -> None:
     result = tailored(resume).model_copy(update={"resumo": "Dados — pipelines… “rápidos” • ok"})
 
-    first = render_pdf(contact, resume.titulo, result, resume.formacao, resume.idiomas)
-    again = render_pdf(contact, resume.titulo, result, resume.formacao, resume.idiomas)
+    first = render_pdf(contact, resume.titulo, result, resume.formacao, resume.idiomas, "pt", LABELS["pt"])
+    again = render_pdf(contact, resume.titulo, result, resume.formacao, resume.idiomas, "pt", LABELS["pt"])
 
     assert first.startswith(b"%PDF")
     assert first == again

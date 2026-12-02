@@ -5,6 +5,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.schemas.resume import LANGUAGE
+
 Source = Literal["linkedin", "gupy", "remotar", "himalayas", "workable"]
 SOURCE_LABELS: dict[Source, str] = {
     "linkedin": "LinkedIn",
@@ -112,11 +114,19 @@ class Assessment(BaseModel):
     reasons: str = Field(max_length=MAX_TEXT)
     gaps: tuple[str, ...] = Field(default=(), max_length=MAX_GAPS)
     english_above_resume: bool = False  # the job requires English above the resume's level
+    language: str | None = None  # ISO 639-1 code of the posting's language; None when unreadable
 
     @field_validator("reasons", mode="before")
     @classmethod
     def _single_line(cls, v: object) -> object:
         return clip(v, MAX_TEXT) if isinstance(v, str) else v
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _code(cls, v: object) -> object:
+        # An unusable code must not throw the whole score away: the job only loses the translation.
+        code = v.strip().lower() if isinstance(v, str) else ""
+        return code if LANGUAGE.fullmatch(code) else None
 
     @field_validator("gaps", mode="before")
     @classmethod

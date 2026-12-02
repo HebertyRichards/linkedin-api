@@ -1,9 +1,13 @@
+import re
 from datetime import date
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+# An ISO 639-1 code: the language the resume is written in, and the one the score reads from a job posting.
+LANGUAGE = re.compile(r"^[a-z]{2}$")
 
 
 class _Model(BaseModel):
@@ -58,6 +62,8 @@ class Resume(_Model):
     """The resume without contact data: the only part an LLM ever sees."""
 
     titulo: str
+    idioma: str = Field(pattern=LANGUAGE.pattern)  # the language this resume is written in, not one it lists
+    rotulos: dict[str, str] = {}  # PDF labels, needed only for a language without built-in ones
     idiomas: list[str]
     perfil_busca: SearchProfile
     resumo: str
@@ -67,27 +73,33 @@ class Resume(_Model):
     habilidades: dict[str, list[str]]
     habilidades_sob_demanda: list[str] = []
 
+    @field_validator("idioma", mode="before")
+    @classmethod
+    def _lower(cls, v: object) -> object:
+        return v.strip().lower() if isinstance(v, str) else v
+
     def prompt_text(self, today: date) -> str:
         """Compact plain text for the prompt (fewer tokens than the YAML)."""
         lines = [
-            f"Título: {self.titulo}",
-            f"Níveis buscados: {', '.join(self.perfil_busca.niveis)}",
-            f"Idiomas: {', '.join(self.idiomas)}",
-            f"Resumo: {self.resumo}",
-            "Experiência:",
+            f"Title: {self.titulo}",
+            f"Resume language: {self.idioma}",
+            f"Sought levels: {', '.join(self.perfil_busca.niveis)}",
+            f"Languages: {', '.join(self.idiomas)}",
+            f"Summary: {self.resumo}",
+            "Experience:",
         ]
         for job in self.experiencias:
-            end = job.fim or f"atual ({today:%Y-%m})"
-            lines.append(f"- {job.cargo} na {job.empresa}, {job.inicio} a {end}: {', '.join(job.tecnologias)}")
+            end = job.fim or f"current ({today:%Y-%m})"
+            lines.append(f"- {job.cargo} at {job.empresa}, {job.inicio} to {end}: {', '.join(job.tecnologias)}")
             lines.extend(f"  * {item.texto}" for item in job.destaques)
-        lines.append("Projetos:")
+        lines.append("Projects:")
         for project in self.projetos:
             lines.append(f"- {project.nome}: {', '.join(project.tecnologias)}")
             lines.extend(f"  * {item.texto}" for item in project.destaques)
-        lines.append("Formação:")
+        lines.append("Education:")
         lines.extend(f"- {e.curso}, {e.instituicao}, {e.periodo} ({e.status})" for e in self.formacao)
-        skills = self.habilidades | {"sob demanda": self.habilidades_sob_demanda}
-        lines.append("Habilidades: " + "; ".join(f"{group}: {', '.join(items)}" for group, items in skills.items()))
+        skills = self.habilidades | {"on demand": self.habilidades_sob_demanda}
+        lines.append("Skills: " + "; ".join(f"{group}: {', '.join(items)}" for group, items in skills.items()))
         return "\n".join(lines)
 
 

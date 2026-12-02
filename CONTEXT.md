@@ -75,7 +75,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Rule:** depois do ajuste, o mesmo modelo da nota dá uma segunda nota ao que vai no anexo, e a mensagem mostra as
   duas: a segunda com a diferença para a base, o motivo e o que ainda falta. Só a nota base decide o envio. Com a IA
   fora nessa hora, a vaga sai sem a segunda nota. Se a segunda nota ficar abaixo da base, o anexo é o currículo
-  padrão (resumo, ordem, projeto e habilidades da base), e a mensagem diz isso em vez de mostrar a nota menor.
+  padrão (resumo, ordem, projeto e habilidades da base), e a mensagem diz isso em vez de mostrar a nota menor. As
+  duas notas são dadas no idioma do YAML, antes da tradução (BR-021).
 - **Why:** quem recebe precisa saber quanto vale o arquivo enviado e o que melhorar. O ajuste só escolhe e reordena o
   que o currículo já tem: o que ainda falta depois dele falta no próprio currículo, e uma diferença grande entre as
   duas notas é ruído da IA, não uma melhora.
@@ -90,15 +91,16 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Rule:** a IA só devolve ids de destaques, um projeto, habilidades e um resumo reescrito. Empresa, cargo, datas e
   formação vêm sempre do YAML; id que não existe é ignorado; habilidade fora do currículo cai;
   `habilidades_sob_demanda` só entra se a vaga citar; projeto `fixo: true` entra sempre, e a IA escolhe mais um.
+  Depois disso, a IA só traduz o que o código montou, e o código confere a tradução (BR-021).
 - **Why:** o currículo nunca pode afirmar algo que a pessoa não fez.
 - **Enforced in:** `build_tailored` em `app/services/tailor.py`; `TailoredResume` em `app/schemas/resume.py`.
 - **Exceptions:** na Gupy, todos os projetos entram (BR-009).
 
 ### BR-008: Resumo ajustado com falha segura
 
-- **Rule:** o resumo reescrito volta ao original quando cita um termo técnico que o currículo não tem, um nível
-  (júnior, pleno, sênior) ou uma palavra do título da vaga que o currículo não tem. Ele descreve a pessoa, nunca as
-  tarefas, o produto ou a área da vaga.
+- **Rule:** o resumo é reescrito no idioma do YAML e volta ao original quando cita um termo técnico que o currículo
+  não tem, um nível (júnior, pleno, sênior, em qualquer idioma) ou uma palavra do título da vaga que o currículo não
+  tem. Ele descreve a pessoa, nunca as tarefas, o produto ou a área da vaga.
 - **Why:** "plataforma de trading" num currículo sem trading parece mentira para quem lê.
 - **Enforced in:** `safe_summary` e o prompt em `app/services/tailor.py`.
 - **Exceptions:** palavra comum vinda da descrição não é barrada: dependeria de comparar texto livre.
@@ -120,6 +122,26 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Why:** dado pessoal que a nota e o ajuste não precisam (LGPD, minimização).
 - **Enforced in:** `Resume` e `Contact` separados em `app/schemas/resume.py`.
 - **Exceptions:** none
+
+### BR-021: Currículo no idioma da vaga
+
+- **Rule:** o YAML declara o idioma em que foi escrito (`idioma`, código ISO 639-1); sem ele, ou com um caractere
+  que a fonte do PDF não imprime, o worker não sobe. A nota lê o idioma da vaga. Quando ele é outro, o currículo
+  que vai no anexo é traduzido pela IA como último passo, depois das duas notas e da escolha do padrão. Empresa,
+  nome de projeto, tecnologias, habilidades, datas e contato não são traduzidos. O código confere cada item contra o
+  original: todos os ids voltam, nenhum termo técnico (dígito, `.+#` ou maiúscula no meio), tecnologia do currículo,
+  número ou nível de senioridade novo, tamanho limitado e tudo em Latin-1. Qualquer falha descarta a tradução
+  inteira: o anexo sai no idioma do YAML e a mensagem diz "Tradução indisponível". Um idioma que a fonte não
+  imprime (polonês, russo) é traduzido para o inglês. A mensagem mostra o idioma do anexo traduzido, e a Gupy segue
+  a mesma regra, com os rótulos do formulário em português.
+- **Why:** recrutador de vaga em outro idioma espera o currículo nesse idioma; a tradução não muda o que o currículo
+  diz, então as notas valem para ela. A conferência mantém o BR-007 sem depender só do prompt.
+- **Enforced in:** `Assessment.language` em `app/schemas/job.py`; `ResumeTailor.tailor`, `ResumeTailor._translated`,
+  `translation_items` e `unfaithful` em `app/services/tailor.py`; `LABELS`, `labels_for` e `unprintable_fields` em
+  `app/services/resume_pdf.py`; `_profile` em `app/main.py`; `UNTRANSLATED` em `app/services/messages.py`
+  (ADR 0011).
+- **Exceptions:** um verbo mais forte ou um sentido mudado na tradução não é pego pelo código, só pelo prompt; vaga
+  sem idioma lido não é traduzida.
 
 ### Fontes e buscas
 
@@ -285,6 +307,14 @@ O YAML de `RESUME_FILE` ou `RESUME_YAML`, sem o bloco `contato` quando vai para 
 **Currículo ajustado**:
 O currículo base com destaques, projetos e habilidades escolhidos e ordenados para uma vaga; vai como PDF.
 
+**Idioma do currículo**:
+O idioma em que o YAML foi escrito (`idioma`); o ajuste e as notas acontecem nele.
+_Avoid_: idiomas (é a lista de línguas que a pessoa fala)
+
+**Tradução**:
+O currículo ajustado no idioma da vaga, feito pela IA e conferido pelo código; só existe quando a vaga está em outro
+idioma.
+
 **Texto da Gupy**:
 O currículo ajustado no formato dos campos de Experiência e Habilidades da Gupy; vai no lugar do PDF.
 
@@ -295,7 +325,7 @@ Um meio de aviso: email (Resend), WhatsApp (Evolution) ou Telegram (Bot API).
 
 - Uma **busca** é lida em toda **fonte**; cada **vaga** vem de uma fonte só.
 - Uma **vaga** recebe uma **nota**; com nota 50+, ganha um **currículo ajustado** (ou **texto da Gupy**) e a **nota do
-  currículo ajustado**.
+  currículo ajustado**; em outro idioma, o anexo é a **tradução**.
 - Um aviso sai por um **canal** e só então suas vagas viram **vistas**.
 
 ## Flagged ambiguities

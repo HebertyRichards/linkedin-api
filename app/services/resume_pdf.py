@@ -3,13 +3,87 @@ read this layout best, and it needs no font file nor system library (it runs the
 the slim Docker image)."""
 
 import unicodedata
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from fpdf import FPDF
 
-from app.schemas.resume import Contact, Education, TailoredResume
+from app.schemas.resume import Contact, Education, Resume, TailoredResume
 
-_MONTHS = ("Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez")
+# Built-in PDF labels for the most common resume languages; a resume in another one brings its own (`rotulos`).
+LABELS: dict[str, dict[str, str]] = {
+    "pt": {
+        "resumo": "Resumo",
+        "experiencia": "Experiência",
+        "projetos": "Projetos",
+        "formacao": "Formação",
+        "habilidades": "Habilidades",
+        "idiomas": "Idiomas",
+        "tecnologias": "Tecnologias",
+        "atual": "Atual",
+    },
+    "en": {
+        "resumo": "Summary",
+        "experiencia": "Experience",
+        "projetos": "Projects",
+        "formacao": "Education",
+        "habilidades": "Skills",
+        "idiomas": "Languages",
+        "tecnologias": "Technologies",
+        "atual": "Present",
+    },
+    "es": {
+        "resumo": "Resumen",
+        "experiencia": "Experiencia",
+        "projetos": "Proyectos",
+        "formacao": "Formación",
+        "habilidades": "Habilidades",
+        "idiomas": "Idiomas",
+        "tecnologias": "Tecnologías",
+        "atual": "Actual",
+    },
+    "fr": {
+        "resumo": "Profil",
+        "experiencia": "Expérience",
+        "projetos": "Projets",
+        "formacao": "Formation",
+        "habilidades": "Compétences",
+        "idiomas": "Langues",
+        "tecnologias": "Technologies",
+        "atual": "Présent",
+    },
+    "de": {
+        "resumo": "Profil",
+        "experiencia": "Berufserfahrung",
+        "projetos": "Projekte",
+        "formacao": "Ausbildung",
+        "habilidades": "Kenntnisse",
+        "idiomas": "Sprachen",
+        "tecnologias": "Technologien",
+        "atual": "Heute",
+    },
+    "it": {
+        "resumo": "Profilo",
+        "experiencia": "Esperienza",
+        "projetos": "Progetti",
+        "formacao": "Formazione",
+        "habilidades": "Competenze",
+        "idiomas": "Lingue",
+        "tecnologias": "Tecnologie",
+        "atual": "Presente",
+    },
+}
+LABEL_KEYS = frozenset(LABELS["pt"])
+MAX_LABEL = 40
+# A language without months here prints dates as MM/YYYY.
+_MONTHS = {
+    "pt": ("Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"),
+    "en": ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"),
+    "es": ("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"),
+    "fr": ("Jan", "Fév", "Mar", "Avr", "Mai", "Juin", "Juil", "Août", "Sep", "Oct", "Nov", "Déc"),
+    "de": ("Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"),
+    "it": ("Gen", "Feb", "Mar", "Apr", "Mag", "Giu", "Lug", "Ago", "Set", "Ott", "Nov", "Dic"),
+}
 # The built-in Helvetica covers Latin-1 (every Portuguese accent) but not these, which LLM text often has.
 _TO_LATIN1 = str.maketrans(
     {
@@ -38,16 +112,49 @@ def _plain(char: str) -> str:
     return "-" if category == "Pd" else " " if category == "Zs" else char
 
 
+def _mapped(text: str) -> str:
+    return "".join(map(_plain, text.translate(_TO_LATIN1)))
+
+
 def _latin1(text: str) -> str:
-    plain = "".join(map(_plain, text.translate(_TO_LATIN1)))
-    return plain.encode("latin-1", "replace").decode("latin-1")
+    return _mapped(text).encode("latin-1", "replace").decode("latin-1")
 
 
-def month_label(value: str | None) -> str:
+def printable(text: str) -> bool:
+    """Whether the built-in font prints all of `text`, with no character turned into "?"."""
+    try:
+        _mapped(text).encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def unprintable_fields(data: object, path: str = "") -> list[str]:
+    """The dotted path of every text in `data` (a model_dump) the font cannot print, never the text itself."""
+    if isinstance(data, str):
+        return [] if printable(data) else [path]
+    if isinstance(data, dict):
+        items: list[tuple[object, object]] = list(data.items())
+    elif isinstance(data, list):
+        items = list(enumerate(data))
+    else:
+        return []
+    return [field for key, value in items for field in unprintable_fields(value, f"{path}.{key}".lstrip("."))]
+
+
+def labels_for(resume: Resume) -> dict[str, str]:
+    """The built-in labels of the resume's language, overridden by its `rotulos`."""
+    return LABELS.get(resume.idioma, {}) | resume.rotulos
+
+
+def month_label(value: str | None, language: str, current: str) -> str:
     if not value:
-        return "Atual"
+        return current
     year, _, month = value.partition("-")
-    return f"{_MONTHS[int(month) - 1]}/{year}" if month.isdigit() and 1 <= int(month) <= 12 else value
+    if not (month.isdigit() and 1 <= int(month) <= 12):
+        return value
+    months = _MONTHS.get(language)
+    return f"{months[int(month) - 1]}/{year}" if months else f"{month}/{year}"
 
 
 class _Pdf(FPDF):
@@ -69,7 +176,13 @@ class _Pdf(FPDF):
 
 
 def render_pdf(
-    contact: Contact, title: str, resume: TailoredResume, education: list[Education], languages: list[str]
+    contact: Contact,
+    title: str,
+    resume: TailoredResume,
+    education: list[Education],
+    languages: list[str],
+    language: str,
+    labels: Mapping[str, str],
 ) -> bytes:
     pdf = _Pdf(format="A4")
     pdf.set_creation_date(_CREATED)
@@ -82,35 +195,36 @@ def render_pdf(
     pdf.line_text(title, size=11, height=6)
     details = " | ".join(part for part in (contact.telefone, contact.email, contact.cidade) if part)
     links = " | ".join(part for part in (contact.linkedin, contact.github, contact.portfolio) if part)
-    for line in (details, links, f"Idiomas: {', '.join(languages)}" if languages else ""):
+    for line in (details, links, f"{labels['idiomas']}: {', '.join(languages)}" if languages else ""):
         if line:
             pdf.line_text(line, size=9, height=4.5)
 
-    pdf.heading("Resumo")
+    pdf.heading(labels["resumo"])
     pdf.line_text(resume.resumo)
 
-    pdf.heading("Experiência")
+    pdf.heading(labels["experiencia"])
     for job in resume.experiencias:
-        pdf.line_text(f"{job.empresa} - {job.cargo} | {month_label(job.inicio)} - {month_label(job.fim)}", style="B")
+        period = " - ".join(month_label(date, language, labels["atual"]) for date in (job.inicio, job.fim))
+        pdf.line_text(f"{job.empresa} - {job.cargo} | {period}", style="B")
         if job.tecnologias:
-            pdf.line_text(f"Tecnologias: {', '.join(job.tecnologias)}", style="I", size=9, height=4.5)
+            pdf.line_text(f"{labels['tecnologias']}: {', '.join(job.tecnologias)}", style="I", size=9, height=4.5)
         for item in job.destaques:
             pdf.bullet(item.texto)
         pdf.ln(1)
 
-    pdf.heading("Projetos")
+    pdf.heading(labels["projetos"])
     for project in resume.projetos:
         pdf.line_text(project.nome, style="B")
         if project.tecnologias:
-            pdf.line_text(f"Tecnologias: {', '.join(project.tecnologias)}", style="I", size=9, height=4.5)
+            pdf.line_text(f"{labels['tecnologias']}: {', '.join(project.tecnologias)}", style="I", size=9, height=4.5)
         for item in project.destaques:
             pdf.bullet(item.texto)
         pdf.ln(1)
 
-    pdf.heading("Formação")
+    pdf.heading(labels["formacao"])
     for course in education:
         pdf.line_text(f"{course.curso} - {course.instituicao} | {course.periodo} ({course.status})")
 
-    pdf.heading("Habilidades")
+    pdf.heading(labels["habilidades"])
     pdf.line_text(", ".join(resume.habilidades))
     return bytes(pdf.output())

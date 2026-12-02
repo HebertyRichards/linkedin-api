@@ -60,7 +60,7 @@ async def test_scores_a_job_without_sending_contact_data(resume: Resume) -> None
     assert body["response_format"]["json_schema"]["strict"] is True
     prompt = body["messages"][1]["content"]
     assert "Pipeline de vendas diárias em Go." in prompt and "Buscamos pessoa de dados com Go." in prompt
-    assert "atual (2026-11)" in prompt
+    assert "current (2026-11)" in prompt
     for contact in ("Ana Exemplo", "00000-0000", "ana@example.com"):
         assert contact not in prompt
 
@@ -78,7 +78,7 @@ async def test_another_resume_is_scored_on_its_own_text_and_leaves_the_base_scor
         result = await assessor.score_resume(job(1), DETAILS, other)
 
     assert result is not None and result.score == 82
-    assert "Resumo: Resumo ajustado para a vaga." in prompts[0]
+    assert "Summary: Resumo ajustado para a vaga." in prompts[0]
     assert assessor.cached(job(1)) is None  # the base score is still to be given
 
 

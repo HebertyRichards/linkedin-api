@@ -73,6 +73,10 @@ every ~30 min (±20%), all sources at the same time (one asyncio task each; sear
   the resume YAML already has and rewrites the summary; the code checks every pick and drops a summary
   that names a technology or a seniority level the resume does not have. Telegram gets the PDF right after
   the text; WhatsApp gets the text only.
+- **A job in another language gets the resume in that language.** The score reads the job's language; when it
+  is not the one the resume YAML declares (`idioma`), the tailored resume is translated by the AI as the last
+  step, and the code checks every item against its original (no new technology, number, language level or
+  seniority). If the translation fails, the resume goes in the YAML's language and the message says so.
 - **If a job source fails for 1 hour in a row,** you get one "source failing" alert naming it (LinkedIn, Gupy,
   Remotar, Himalayas or Workable). It is not repeated until that source recovers. A failure is an error, a block, or a page the parser
   no longer recognizes (the markup or the embedded JSON changed, or a challenge page came back); a Gupy,
@@ -170,8 +174,10 @@ overlap) get a 409 for a moment; the worker waits 30 s and reads again. If the t
 
 Every score and every tailored PDF comes from one YAML resume. Start from
 [`curriculo.example.yaml`](curriculo.example.yaml), made-up data with every field. The `contato` block is
-printed on the PDF only and never sent to the AI. A broken resume stops the boot with the name of the
-field, never its content.
+printed on the PDF only and never sent to the AI. `idioma` declares the language the YAML is written in
+(ISO 639-1: `pt`, `en`, `es`...); a language without built-in PDF labels (pt, en, es, fr, de, it) needs a
+`rotulos` block. The PDF font prints Latin-1 only: a resume with a character outside it stops the boot. A
+broken resume stops the boot with the name of the field, never its content.
 
 There are three ways to hand it to the worker. Use exactly one: setting `RESUME_FILE` and `RESUME_YAML`
 together stops the boot.

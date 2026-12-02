@@ -89,6 +89,7 @@ def card(job_id: str, title: str = "Python Developer", company: str = "Acme Corp
 RESUME_YAML = """
 contato: {nome: Ana Exemplo, telefone: "(00) 00000-0000", email: ana@example.com}
 titulo: Engenheira de Dados
+idioma: pt
 idiomas: [Espanhol (B1)]
 perfil_busca: {niveis: [Estágio], modelos_trabalho: [Remoto]}
 resumo: Engenheira de dados com foco em pipelines.
