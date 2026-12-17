@@ -9,6 +9,7 @@ from tests.helpers import FALLBACK, build_chat, make_settings
 
 SCHEMA: dict[str, object] = {"type": "json_object"}
 LLM = {"llm_api_key": "gsk_test_key", "resume_file": "curriculo.yaml"}
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 
 
 def reply(content: str) -> httpx.Response:
@@ -63,7 +64,7 @@ async def test_both_providers_down_is_no_answer() -> None:
         assert await chat.complete("system", "user", SCHEMA) is None
 
 
-async def test_reasoning_effort_goes_only_to_groq() -> None:
+async def test_reasoning_effort_goes_only_to_groq_gpt_oss_and_gemini() -> None:
     bodies: dict[str, dict[str, object]] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -72,10 +73,13 @@ async def test_reasoning_effort_goes_only_to_groq() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         await build_chat(client, model="openai/gpt-oss-20b").complete("s", "u", SCHEMA)
+        gemini = build_chat(client, model="gemini-flash-lite", url=GEMINI_URL)
+        await gemini.complete("s", "u", SCHEMA)
         other = build_chat(client, model="openai/gpt-oss-20b:free", url="https://openrouter.ai/api/v1")
         await other.complete("s", "u", SCHEMA)
 
     assert bodies["api.groq.com"]["reasoning_effort"] == "low"
+    assert bodies["generativelanguage.googleapis.com"]["reasoning_effort"] == "low"
     assert "reasoning_effort" not in bodies["openrouter.ai"]
 
 

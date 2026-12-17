@@ -19,6 +19,7 @@ _ATTEMPTS = 4
 # Groq's token-per-minute window answers 429 with a Retry-After of up to ~60 s (observed: 1 to 59 s with an
 # 8,000 tokens/min limit, i.e. 2-3 jobs a minute). That is waited out; only a longer one is the daily quota.
 _MINUTE_WINDOW_SECONDS = 60.0
+_GEMINI_HOST = "generativelanguage.googleapis.com"  # its OpenAI-compatible endpoint
 
 
 class ChatModel(Protocol):
@@ -32,9 +33,9 @@ class ChatModel(Protocol):
 
 
 class ChatClient:
-    """One model behind an OpenAI-compatible chat API (Groq by default), with its own breaker and retries.
+    """One model behind an OpenAI-compatible chat API (Gemini or Groq), with its own breaker and retries.
 
-    Groq limits each model separately, so each model gets its own client. Never raises: any failure is None.
+    Both limit each model separately, so each model gets its own client. Never raises: any failure is None.
     """
 
     def __init__(
@@ -49,8 +50,10 @@ class ChatClient:
         self._client = client
         self._endpoint = f"{url}/chat/completions"
         self._api_key = api_key
-        # Groq accepts reasoning_effort only on gpt-oss; another provider may refuse the unknown field.
-        self._low_effort = "gpt-oss" in model and urlsplit(url).hostname == "api.groq.com"
+        # Groq accepts reasoning_effort only on gpt-oss; Gemini on every model, and from Gemini 3 thinking cannot
+        # be turned off. Another provider may refuse the unknown field.
+        host = urlsplit(url).hostname
+        self._low_effort = host == _GEMINI_HOST or ("gpt-oss" in model and host == "api.groq.com")
         self.model = model
         self._retry_base_delay = retry_base_delay
         self._breaker = CircuitBreaker(
@@ -119,7 +122,7 @@ class ChatClient:
 
 class FallbackChat:
     """The primary model first; the fallback when it gives nothing (down, quota used up, refused, unusable
-    reply), so a job still gets its score when Groq's free quota runs out."""
+    reply), so a job still gets its score when the primary provider's quota runs out."""
 
     def __init__(self, primary: ChatModel, fallback: ChatModel) -> None:
         self._primary = primary
@@ -141,7 +144,7 @@ def build_chats(
 ) -> tuple[ChatModel, ChatModel]:
     """The chats of the score and of the tailored resume, each backed by the fallback provider when set.
 
-    One client per primary model (Groq counts the quota per model). The fallback is one client shared by
+    One client per primary model (the quota is counted per model). The fallback is one client shared by
     both, so its breaker sees the whole load on that provider."""
 
     def chat(url: str, api_key: SecretStr, model: str) -> ChatClient:

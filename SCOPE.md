@@ -14,7 +14,7 @@ Quem usa lê o aviso e se candidata por conta própria.
 
 - **Ler vagas** de fontes públicas, sem chave, login nem cookie: LinkedIn (busca `jobs-guest`), Gupy, Remotar,
   Himalayas e Workable (ADR 0002, ADR 0007).
-- **Dar nota** de 0 a 100 a cada vaga nova com uma IA, e descartar as que não valem o aviso (ADR 0005).
+- **Dar nota** de 0 a 100 a cada vaga nova com uma IA, e descartar as que não valem o aviso (ADR 0012).
 - **Ajustar o currículo** à vaga: PDF para as fontes que pedem arquivo, texto dos campos para a Gupy (ADR 0008).
 - **Traduzir o currículo ajustado** para o idioma da vaga, quando ele não é o do YAML (ADR 0011).
 - **Avisar** por email (Resend), WhatsApp (Evolution) ou Telegram (Bot API), com principal e reserva (ADR 0006).

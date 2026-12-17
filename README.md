@@ -27,7 +27,8 @@ It does not apply for you and needs no database.
 - **Pydantic** and **pydantic-settings**: the job and resume models, and the `.env` validated at boot
 - **PyYAML**: reads the resume
 - **fpdf2**: the tailored resume PDF
-- **AI**: any OpenAI-compatible chat API (Groq's free tier by default, with structured JSON output)
+- **AI**: any OpenAI-compatible chat API with structured JSON output (Gemini with billing first and Groq as
+  fallback, or Groq's free tier alone)
 - **Tooling**: pytest + pytest-asyncio, mypy (strict), ruff, gitleaks (pre-commit and CI), uv (lockfile)
 - **Run**: Docker image (non-root), deployed on Railway by GitHub Actions; or any machine with Python
 
@@ -64,8 +65,8 @@ every ~30 min (±20%), all sources at the same time (one asyncio task each; sear
   times out after sending and the fallback also succeeds, you get the alert twice. That is the
   at-least-once trade-off.
 - **Only a job scored 50 or more goes out, on every channel.** Each new job gets a score (0-100) against
-  your resume, with the reason and what is missing, and the best scores go first. The AI (Groq's free tier by
-  default) reads the job page and the resume without the contact block. Below 50, on-site and closed jobs are
+  your resume, with the reason and what is missing, and the best scores go first. The AI (Gemini or Groq, see
+  [ADR 0012](docs/adr/0012-gemini-pago-como-principal-e-groq-como-reserva.md)) reads the job page and the resume without the contact block. Below 50, on-site and closed jobs are
   marked as seen and never sent. When the AI or the job page is down, the job is not sent and not marked: a
   later cycle or digest scores it (a job page that fails 3 times without a block is given up).
 - **Every job sent gets a resume tailored to it,** attached to the email as a
@@ -106,14 +107,14 @@ error names the missing variables and never prints their values.
 | `TELEGRAM_CHAT_ID` | Telegram | — | Numeric id of your chat with the bot (a group id is negative) |
 | `NOTIFY_PRIMARY` | no | `whatsapp` | Channel tried first (`email`, `whatsapp` or `telegram`); then email, WhatsApp, Telegram. Email, when set, always gets a copy of the job alerts |
 | `POLL_INTERVAL_SECONDS` | no | `1800` | Seconds between cycles, minimum 60 |
-| `LLM_API_KEY` | yes | — | Job scoring: only jobs scored 50 or more go out. Free key at console.groq.com |
+| `LLM_API_KEY` | yes | — | Job scoring: only jobs scored 50 or more go out. Gemini key from a project with billing, or a free Groq key |
 | `RESUME_FILE` | yes (or `RESUME_YAML`) | — | Path of the resume YAML (git-ignored). Local runs |
 | `RESUME_YAML` | yes (or `RESUME_FILE`) | — | The resume YAML itself, pasted as a multi-line variable. Railway |
-| `LLM_API_URL` | no | `https://api.groq.com/openai/v1` | Any OpenAI-compatible API |
+| `LLM_API_URL` | no | `https://api.groq.com/openai/v1` | Any OpenAI-compatible API; Gemini: `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `LLM_MODEL` | no | `openai/gpt-oss-20b` | Model used for the score |
 | `LLM_TAILOR_MODEL` | no | `openai/gpt-oss-120b` | Model that tailors the resume (score 50 or more) |
-| `LLM_FALLBACK_API_URL` | no (all three or none) | — | Second OpenAI-compatible provider, asked when the first gives no answer (e.g. `https://openrouter.ai/api/v1`) |
-| `LLM_FALLBACK_API_KEY` | with the fallback | — | Key of that provider (OpenRouter → Keys) |
+| `LLM_FALLBACK_API_URL` | no (all three or none) | — | Second OpenAI-compatible provider, asked when the first gives no answer (e.g. Groq, `https://api.groq.com/openai/v1`) |
+| `LLM_FALLBACK_API_KEY` | with the fallback | — | Key of that provider |
 | `LLM_FALLBACK_MODEL` | with the fallback | — | One model for both the score and the resume; it must support structured outputs (json_schema) |
 | `STATE_FILE` | no | memory only | Path of the seen-jobs file, e.g. `/data/seen.json` on a volume |
 | `LOG_LEVEL` | no | `INFO` | |
@@ -325,7 +326,7 @@ complete: a part repeated on Telegram is better than a job or a resume lost.
 - **Known limits of the extra sources:** the same job posted on two sources arrives twice (no dedupe by title
   and company, on purpose). Remotar's jobs reposted from Gupy are skipped. Himalayas job pages sit behind a
   Cloudflare check, so they open in a browser but not in scripts. Workable sorts by relevance, so only the last
-  day's page 1 is read. More sources mean more AI scores per cycle on Groq's free quota.
+  day's page 1 is read. More sources mean more AI scores per cycle on the AI quota.
 - **The state file keeps only job ids and dates.** No titles, companies or recruiters.
 - **Secret scanning:** gitleaks runs in CI (`.github/workflows/ci.yml`) and as a pre-commit hook
   (`pip install pre-commit && pre-commit install`).
