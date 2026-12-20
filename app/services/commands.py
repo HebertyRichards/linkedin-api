@@ -19,7 +19,7 @@ ERROR_PAUSE_SECONDS = 30.0
 
 HELP = (
     "Comandos:\n"
-    "/resumo - roda agora o resumo das vagas de qualquer data (só manda nota 50+)\n"
+    "/resumo - roda agora o resumo das vagas dos últimos 7 dias (só manda nota 50+)\n"
     f"/vagas - lista {LIST_SIZE} vagas de qualquer data com a nota de cada uma, qualquer nota\n"
     "/status - mostra se o robô está ligado e quando sai o próximo resumo"
 )

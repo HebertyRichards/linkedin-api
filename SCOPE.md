@@ -18,7 +18,7 @@ Quem usa lê o aviso e se candidata por conta própria.
 - **Ajustar o currículo** à vaga: PDF para as fontes que pedem arquivo, texto dos campos para a Gupy (ADR 0008).
 - **Traduzir o currículo ajustado** para o idioma da vaga, quando ele não é o do YAML (ADR 0011).
 - **Avisar** por email (Resend), WhatsApp (Evolution) ou Telegram (Bot API), com principal e reserva (ADR 0006).
-- **Resumo periódico** de vagas de qualquer data e **comandos** no Telegram (`/resumo`, `/vagas`, `/status`).
+- **Resumo** das vagas dos últimos 7 dias no boot e a cada 6 horas, e **comandos** no Telegram (`/resumo`, `/vagas`, `/status`).
 - **Lembrar o que já foi tratado**, em memória ou num arquivo (ADR 0004).
 
 ## Fora do escopo

@@ -35,8 +35,8 @@ It does not apply for you and needs no database.
 ## How it works
 
 ```
-every 6 hours, never at boot: digest
-  for each search, on every source: jobs of any date (LinkedIn: no f_TPR, up to 3 pages; the others: page 1)
+at boot (before the first cycle) and every 6 hours: digest
+  for each search, on every source: jobs of the last 7 days (LinkedIn: f_TPR=r604800, up to 3 pages)
   score the jobs not seen yet 10 at a time until a round has one scored 50 or more (at most 5 rounds,
   50 scores); send that round's 50+ in one message; none after 5 rounds: no message
   /resumo on Telegram runs the same digest now, without moving the 6-hour clock

@@ -27,8 +27,9 @@ INTERVAL_JITTER = 0.2
 # The cycle reads the last hour, wider than the poll interval on purpose: a job can reach the search a
 # while after its posting time, and the seen-set already drops the repeats.
 CYCLE_WINDOW_SECONDS = 3600
-# The digest reads jobs of any date: it lists what fits the resume, however old the posting. Every 6 hours,
-# never at boot: each digest scores up to 10 jobs not seen yet, and the LLM free quota has to last the day.
+# The digest reads the jobs of the last 7 days: what fits the resume and is still open, not a year-old posting.
+# At boot, so a deploy finds the jobs at once (the first cycle only takes the baseline), then every 6 hours.
+DIGEST_WINDOW_SECONDS = 7 * 24 * 3600
 DIGEST_EVERY = timedelta(hours=6)
 # A digest scores the unseen jobs 10 at a time and goes on until one scores MIN_SCORE or more (the ones below
 # are marked as seen, so each round moves forward). At most this many rounds: each one spends up to 10 LLM
@@ -130,8 +131,8 @@ class Watcher:
         self._down_alert_sent: set[Source] = set()
         self._lock = asyncio.Lock()
         self.last_cycle_at: datetime | None = None
-        # Not at boot: a deploy starts the cycle only, and the first digest comes DIGEST_EVERY later.
-        self._next_digest = clock() + DIGEST_EVERY
+        # Due at boot: run() takes the digest before the first cycle, so the baseline does not hide these jobs.
+        self._next_digest = clock()
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -249,11 +250,11 @@ class Watcher:
             return ListResult(len(listed), len(scores))
 
     async def _digest(self, now: datetime) -> DigestResult | None:
-        """Scores the jobs of any date not seen yet, MAX_PER_MESSAGE at a time, until a round has one scored
+        """Scores the jobs of the last 7 days not seen yet, MAX_PER_MESSAGE at a time, until a round has one scored
         MIN_SCORE or more, and sends that round's in one message. A round with a job left unscored (job page or
         LLM down) ends the digest: the next rounds would fail too. Nothing from MIN_SCORE up after
         MAX_DIGEST_ROUNDS: no message. None: every source or every channel is down."""
-        answered, complete = await self._read_every_source(None)
+        answered, complete = await self._read_every_source(DIGEST_WINDOW_SECONDS)
         if not answered:
             return None
         unseen = [job for job in _interleaved(answered) if not self._store.is_seen(job.key)]

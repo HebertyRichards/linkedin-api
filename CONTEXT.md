@@ -51,7 +51,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   enviado. Mudar a busca ou o local cria uma baseline nova.
 - **Why:** o que já estava publicado não é vaga nova, e daria nota a uma enxurrada de vagas de uma vez.
 - **Enforced in:** `Watcher.cycle` em `app/services/watcher.py`; `SeenStore` em `app/state/seen_store.py`.
-- **Exceptions:** o resumo (BR-013) lê vagas de qualquer data ainda não vistas.
+- **Exceptions:** o resumo (BR-013) roda no boot antes da baseline e lê as vagas dos últimos 7 dias ainda não vistas.
 
 ### BR-005: Limites da nota
 
@@ -170,16 +170,20 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### Resumo e comandos
 
-### BR-013: Resumo a cada 6 horas, em rodadas
+### BR-013: Resumo no boot e a cada 6 horas, em rodadas
 
-- **Rule:** a cada 6 horas, nunca no boot, o resumo lê vagas de qualquer data ainda não vistas, dá nota de 10 em 10 e
+- **Rule:** no boot, antes do primeiro ciclo, e depois a cada 6 horas, o resumo lê as vagas dos últimos 7 dias ainda
+  não vistas, dá nota de 10 em 10 e
   para na primeira rodada com alguma 50+, mandando as daquela rodada numa mensagem. No máximo 5 rodadas; uma rodada
   com vaga sem nota encerra o resumo. Nenhuma 50+: nenhuma mensagem. Se uma fonte não respondeu, o resumo continua
   pendente e roda de novo no próximo ciclo.
-- **Why:** lista o que bate com o currículo, seja a vaga de um dia ou de um ano, sem passar da cota grátis da IA:
-  um resumo gasta até 50 notas.
-- **Enforced in:** `DIGEST_EVERY`, `MAX_DIGEST_ROUNDS` e `Watcher._digest` em `app/services/watcher.py`.
-- **Exceptions:** cada deploy zera o relógio de 6 horas.
+- **Why:** o deploy já traz as vagas que batem com o currículo, sem esperar 6 horas: o primeiro ciclo só faz a
+  baseline (BR-004), e sem o resumo no boot nada chegaria. Sete dias deixam de fora a vaga antiga, que costuma
+  estar preenchida. Um resumo gasta até 50 notas, então cada deploy também gasta.
+- **Enforced in:** `DIGEST_WINDOW_SECONDS`, `DIGEST_EVERY`, `MAX_DIGEST_ROUNDS` e `Watcher._digest` em
+  `app/services/watcher.py`.
+- **Exceptions:** cada deploy zera o relógio de 6 horas. Sem `STATE_FILE`, o deploy esquece o que já foi enviado, e
+  o resumo do boot pode mandar de novo uma vaga dos últimos 7 dias.
 
 ### BR-014: Comandos só do chat configurado
 
@@ -286,7 +290,7 @@ Uma leitura da última hora em todas as fontes, a cada `POLL_INTERVAL_SECONDS`.
 _Avoid_: rodada (é a parte de um resumo)
 
 **Resumo**:
-A leitura de vagas de qualquer data a cada 6 horas (ou pelo `/resumo`), em rodadas de 10.
+A leitura das vagas dos últimos 7 dias no boot e a cada 6 horas (ou pelo `/resumo`), em rodadas de 10.
 _Avoid_: digest (no texto em português), relatório
 
 **Baseline**:

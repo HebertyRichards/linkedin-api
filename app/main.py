@@ -77,7 +77,8 @@ async def run(settings: Settings, profile: tuple[Resume, Contact]) -> None:
             heartbeat=watchdog.beat,
         )
         logger.info(
-            "Watching %d search(es) on %s in '%s' every ~%ds, any date every %dh; channels: %s; state: %s; score: %s",
+            "Watching %d search(es) on %s in '%s' every ~%ds, 7-day digest at boot and every %dh; "
+            "channels: %s; state: %s; score: %s",
             len(settings.searches),
             ", ".join(source.name for source in sources),
             settings.job_location,

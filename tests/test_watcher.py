@@ -182,7 +182,8 @@ async def test_state_file_survives_a_restart(tmp_path: Path) -> None:
     assert "Python Developer" not in path.read_text(encoding="utf-8")
 
 
-async def test_digest_skips_the_boot_then_scores_up_to_10_unseen_jobs_of_any_date() -> None:
+async def test_digest_runs_at_boot_and_scores_up_to_10_unseen_jobs_of_the_last_7_days() -> None:
+    """BR-013: a deploy finds the jobs at once; the next digest comes 6 hours later."""
     email = FakeNotifier("email")
     clock = Clock()
     source = FakeSource([[job(n) for n in range(12)]])
@@ -190,16 +191,13 @@ async def test_digest_skips_the_boot_then_scores_up_to_10_unseen_jobs_of_any_dat
     store.mark([job(0).key], datetime(2026, 10, 25, tzinfo=UTC))
     watcher = make_watcher(source, [email], store=store, clock=clock)
 
-    await watcher.digest_if_due()  # just deployed: nothing runs
-    assert source.calls == 0
+    await watcher.digest_if_due()  # just deployed
 
-    clock.advance(minutes=360)
-    await watcher.digest_if_due()
-
-    assert source.windows == [None]
+    assert source.windows == [7 * 24 * 3600]
     assert [message.keys for message in email.sent] == [tuple(job(n).key for n in range(1, 11))]
     assert store.is_seen(job(10).key)
     assert not store.is_seen(job(11).key)
+    assert watcher.next_digest_at == clock.now + timedelta(hours=6)
 
 
 async def test_digest_runs_every_six_hours_and_sends_only_what_is_still_unseen() -> None:
