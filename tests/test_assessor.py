@@ -203,6 +203,33 @@ def test_versions_of_known_technologies_are_dropped_before_the_llm(resume: Resum
     assert without_versions("MySQL 8", {"SQL"}) == "MySQL 8"  # a name inside another word is not touched
 
 
+PROFESSIONS = ("Desenvolvedor Full-Stack", "Técnica de Enfermagem", "Padeiro", "Contadora", "Advogado")
+
+
+async def test_the_field_comes_from_the_resume_title_for_any_profession(resume: Resume) -> None:
+    """BR-005: the job's field is compared with the resume's title, whatever the profession. The rules are the
+    same text for every resume, so they name no profession: the title reaches the model with the resume."""
+    messages: list[list[dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        messages.append(json.loads(request.content)["messages"])
+        return reply(GOOD)
+
+    assessor, client = assessor_for(handler, resume)
+    async with client:
+        for title in PROFESSIONS:
+            await assessor.score_resume(job(1), DETAILS, resume.model_copy(update={"titulo": title}))
+
+    rules = {sent[0]["content"] for sent in messages}
+    assert len(rules) == 1
+    (rule_text,) = rules
+    assert '"Title"' in rule_text
+    for profession in ("software", "developer", "desenvolv"):
+        assert profession not in rule_text.lower()
+    for title, sent in zip(PROFESSIONS, messages, strict=True):
+        assert f"Title: {title}" in sent[1]["content"]
+
+
 async def test_the_prompt_has_no_version_gap_to_penalize(resume: Resume) -> None:
     prompts: list[str] = []
 

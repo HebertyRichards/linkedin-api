@@ -61,7 +61,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
     sai, e qualquer outra lacuna a derruba;
   - vaga sênior, lead, staff ou especialista vai no máximo a 40; uma faixa com um nível buscado ("pleno a sênior",
     "Mid-Senior level") não é sênior;
-  - vaga que não é de desenvolvimento (vendas, suporte, operações) vai no máximo a 10;
+  - vaga de outra profissão que não a do título do currículo (`titulo` no YAML) vai no máximo a 10, seja qual for
+    a profissão. A profissão vem do currículo, e não de uma variável, para não haver duas fontes que discordam;
   - versão não é falta: "Java 17" vira "Java" antes de ir para a IA ("Java 5 anos" e "S3" ficam);
   - "ou" é alternativa e "e" é soma; tecnologia parecida e item desejável baixam bem menos que um requisito.
 - **Why:** sem essas regras a IA dava 100 a uma vaga de vendas de uma frase, contava versão como falta, aplicava o

@@ -40,10 +40,11 @@ Rules:
   and the others are never gaps. Joined by "and"/"e" ("Vue.js e React"), each one is required.
 - Nice-to-have items (desejável, diferencial, plus, nice to have) lower the score much less than required
   ones: missing nice-to-haves alone never make the score low.
-- A role that is not software development (sales, consulting, apprentice, support, operations) scores
-  at most 10, whatever its text says.
-- A high score needs evidence: requirements the resume meets. A posting that asks for nothing technical
-  is not a perfect fit for having nothing to miss: it scores at most 30.
+- The candidate's profession is the resume's "Title", whatever it is. A role in another profession, or an
+  apprentice role, scores at most 10, whatever its text says.
+- A high score needs evidence: requirements or duties of the job that the resume shows. A posting too
+  vague to compare (no requirement and no duty) is not a perfect fit for having nothing to miss: it
+  scores at most 30.
 - The candidate looks for the levels in "Sought levels". A senior, lead, staff, principal or
   specialist role scores at most 40. A range that includes a sought level ("pleno a sênior", "pleno
   avançado a sênior", LinkedIn's "Mid-Senior level") is not a senior role: score it on its requirements.

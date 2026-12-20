@@ -76,6 +76,11 @@ formacao:
     status: Concluído
 
 # Groups are free-form: the name is only a label.
+# Any profession works: the score compares the job with `titulo`. But a job whose text names none of the terms
+# in `habilidades`, `habilidades_sob_demanda` or any `tecnologias` scores at most 30 and is never sent (BR-005).
+# Outside software, list the words job postings of your field use, including the field's own name:
+# a nurse [Enfermagem, Hemodiálise, Sinais vitais], a baker [Panificação, Confeitaria, Fermentação natural],
+# an accountant [Contabilidade, Fiscal, SPED]. The match ignores case but not accents.
 habilidades:
   backend: [Python, FastAPI, Node.js]
   frontend: [React, Next.js, TypeScript]
