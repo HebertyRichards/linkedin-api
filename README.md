@@ -127,7 +127,9 @@ error names the missing variables and never prints their values.
 1. Create an account at [resend.com](https://resend.com).
 2. Go to **API Keys → Create API Key**, choose "Sending access", and set the result as `RESEND_API_KEY`.
 3. Set `EMAIL_TO`. Without a verified domain, Resend only sends from `onboarding@resend.dev`, and only to
-   **the email of your Resend account**, so `EMAIL_TO` must be that address.
+   **the email of your Resend account**, so `EMAIL_TO` must be that address. Any other address fails at the
+   first send, not at boot: the log shows `status 403: You can only send testing emails to ...` and the alert
+   goes to the next channel. Fix it with step 4, or set `EMAIL_TO` to the account's email.
 4. To send to any address, add a domain under **Domains**, create the DNS records Resend shows, and set
    `EMAIL_FROM` to an address on that domain.
 
