@@ -3,7 +3,7 @@ from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.services.workplace import ANYWHERE, STATES, WorkplaceFilter
@@ -16,6 +16,8 @@ _WHATSAPP_TO = re.compile(r"^\d{10,15}$|^\d{10,15}@s\.whatsapp\.net$|^[\d-]+@g\.
 # A private chat (positive) or a group (negative). A public @channel name is refused: alerts go to the author only.
 _TELEGRAM_CHAT_ID = re.compile(r"^-?\d{1,20}$")
 _TELEGRAM_TOKEN = re.compile(r"^\d+:[\w-]+$")
+# A sender as Resend takes it: "Name <address>". No line break, so nothing can be added to the headers.
+_NAMED_SENDER = re.compile(r"^[^<>@\r\n]+<[^\s<>@]+@[^\s<>@]+>$")
 # Plain http only where the traffic never leaves the machine or Railway's private network.
 _PLAIN_HTTP_HOSTS = {"localhost", "127.0.0.1"}
 _PRIVATE_HOST_SUFFIX = ".railway.internal"
@@ -99,8 +101,10 @@ class Settings(BaseSettings):
 
     @field_validator("email_to", "email_from")
     @classmethod
-    def _email(cls, v: str) -> str:
+    def _email(cls, v: str, info: ValidationInfo) -> str:
         v = v.strip()
+        if info.field_name == "email_from" and _NAMED_SENDER.match(v):
+            return v
         if v and ("@" not in v or " " in v):
             raise ValueError("must be an email address")
         return v

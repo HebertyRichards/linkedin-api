@@ -98,7 +98,7 @@ error names the missing variables and never prints their values.
 | `JOB_LOCATION` | yes | — | **English** name as LinkedIn spells it: `Brazil`, `São Paulo`. `Brasil` is ignored by LinkedIn and returns US jobs. Gupy keeps only the jobs whose city, state or country it names (Gupy has jobs abroad too). Remotar, Himalayas and Workable ignore it: they are fixed on Brazil |
 | `RESEND_API_KEY` | email | — | Resend API key |
 | `EMAIL_TO` | email | — | Who gets the email |
-| `EMAIL_FROM` | no | `onboarding@resend.dev` | Sender |
+| `EMAIL_FROM` | no | `onboarding@resend.dev` | Sender: `alerts@your-domain.com` or `Alerts <alerts@your-domain.com>` |
 | `EVOLUTION_API_URL` | WhatsApp | — | Evolution base URL, `https://` (plain `http` only for `localhost` or `*.railway.internal`) |
 | `EVOLUTION_API_KEY` | WhatsApp | — | The **instance** token |
 | `EVOLUTION_INSTANCE` | WhatsApp | — | Instance name |

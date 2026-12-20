@@ -97,6 +97,27 @@ def test_workplace_states_are_codes_and_something_is_wanted() -> None:
         make_settings(workplace_remote=False, workplace_hybrid_in="", workplace_onsite_in="")
 
 
+def test_reveals_bug_a_sender_with_a_display_name_was_refused_at_boot() -> None:
+    sender = "Linkedin Api <contato@example.com>"
+    assert make_settings(email_from=sender).email_from == sender
+
+
+@pytest.mark.parametrize(
+    "sender",
+    ["not an email", "Name contato@example.com", "Name <contato@example.com", "Name\r\nBcc: x <a@example.com>"],
+)
+def test_a_malformed_sender_is_still_refused(sender: str) -> None:
+    with pytest.raises(ValidationError, match="email_from"):
+        make_settings(email_from=sender)
+
+
+@pytest.mark.parametrize("recipient", ["Ana <ana@example.com>", "not an email"])
+def test_the_recipient_stays_a_bare_address(recipient: str) -> None:
+    # EMAIL_TO is logged masked: a display name there would print a person's name.
+    with pytest.raises(ValidationError, match="email_to"):
+        make_settings(email_to=recipient)
+
+
 def test_poll_interval_has_a_floor() -> None:
     with pytest.raises(ValidationError):
         make_settings(poll_interval_seconds=59)
