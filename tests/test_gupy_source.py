@@ -262,3 +262,89 @@ async def test_details_come_from_the_search_without_a_request() -> None:
     assert title_only.description == "Desenvolvedor Python"
     assert not missing.value.blocked
     assert len(requests) == 1
+
+
+def linkedin_job(
+    title: str = "Analista Desenvolvedor de Sistemas - Protheus",
+    company: str = "Gertec",
+    location: str = "São Paulo, São Paulo, Brazil",
+) -> Job:
+    return Job(id="4501813288", title=title, company=company, location=location)
+
+
+# BR-022. The Gertec pair is as seen on the two sites: another spacing, company name and city.
+GERTEC = item(
+    1,
+    name="Analista Desenvolvedor de Sistemas  - Protheus ",
+    careerPageName="Gertec Brasil",
+    city="Diadema",
+    jobUrl="https://gertec.gupy.io/job/x",
+)
+
+
+async def test_the_same_job_is_found_by_title_and_company_even_in_another_city() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text=page(item(2, name="Analista Protheus"), GERTEC))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        found = await source(client).find_same(linkedin_job(location="Curitiba, Paraná, Brazil"))
+
+    assert found is not None and (found.key, found.site) == ("gupy:1", "gertec")
+    assert len(requests) == 1 and requests[0].url.path.startswith("/job-search/term=Analista Desenvolvedor")
+
+
+@pytest.mark.parametrize(
+    ("title", "company", "found"),
+    [
+        ("Desenvolvedor Back-end", "Stefanini Brasil", True),  # "Stefanini Group" on Gupy
+        ("DESENVOLVEDOR BACKEND", "STEFANINI", True),
+        ("Desenvolvedor Back-end", "Stefanini S/A", True),
+        ("Desenvolvedor Back-end", "Stefanini S.A.", True),
+        ("Desenvolvedor Back-end", "Vem Ser Stefanini", True),  # the career subdomain
+        ("Desenvolvedor Back-end", "Jobgether", False),  # reposted by another company
+        ("Desenvolvedor Back-end", "Stefa", False),
+        ("Desenvolvedor Back-end", "", False),
+        ("Desenvolvedor Back-end Sênior", "Stefanini", False),
+    ],
+)
+async def test_the_same_job_needs_the_same_title_and_company(title: str, company: str, found: bool) -> None:
+    listed = item(
+        1,
+        name="Desenvolvedor Back-end",
+        careerPageName="Stefanini Group",
+        jobUrl="https://vemserstefanini.gupy.io/job/x",
+    )
+    nameless = item(2, name="Desenvolvedor Back-end", careerPageName=None)
+    async with serving(page(nameless, listed)) as client:
+        same = await source(client).find_same(linkedin_job(title, company))
+
+    assert (same is not None and same.id == "1") is found
+    assert found or same is None
+
+
+async def test_of_two_equal_jobs_the_one_in_the_place_of_the_job_wins() -> None:
+    curitiba = {**GERTEC, "id": 2, "city": "Curitiba", "state": "Paraná"}
+    async with serving(page(GERTEC, "not a job", curitiba)) as client:
+        there = await source(client).find_same(linkedin_job(location="Curitiba, Paraná, Brazil"))
+        nowhere = await source(client).find_same(linkedin_job(location="Recife, Pernambuco, Brazil"))
+
+    assert there is not None and there.id == "2"
+    assert nowhere is not None and nowhere.id == "1"  # the newest: Gupy lists it first
+
+
+async def test_a_blocked_lookup_finds_nothing_and_stops_asking() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(429)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        gupy = source(client)
+        assert await gupy.find_same(linkedin_job()) is None
+        assert await gupy.find_same(linkedin_job()) is None
+
+    assert len(requests) == 1

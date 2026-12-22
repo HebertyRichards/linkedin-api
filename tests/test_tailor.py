@@ -248,6 +248,43 @@ async def test_a_gupy_job_gets_only_the_text_to_paste_and_no_pdf(resume: Resume,
     assert "Currículo ajustado" not in message.text and "Resumo:" not in message.text
 
 
+@pytest.mark.parametrize("found", [True, False], ids=["on-gupy", "not-found"])
+async def test_a_linkedin_job_that_applies_on_gupy_gets_the_text_and_the_link(
+    resume: Resume, contact: Contact, found: bool
+) -> None:
+    looked_up: list[str] = []
+    on_gupy = gupy_job().model_copy(update={"location": "Diadema, São Paulo"})
+
+    async def find_on_gupy(job: Job) -> Job | None:
+        looked_up.append(job.key)
+        return on_gupy if found else None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = choice().model_dump_json()
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    external = DETAILS.model_copy(update={"external_apply": True})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        tailor = ResumeTailor(chat, resume, contact, today=lambda: TODAY, find_on_gupy=find_on_gupy)
+        easy_apply = await tailor.tailor(job(2), DETAILS)
+        file = await tailor.tailor(job(1), external)
+
+    # An application inside LinkedIn takes the PDF: Gupy is not asked.
+    assert easy_apply is not None and easy_apply.attachment.media_type == "application/pdf"
+    assert looked_up == [job(1).key]
+    assert file is not None
+    message = job_message([job(1)], tailored={job(1).key: file})
+    link = f"Candidatura na Gupy (Diadema, São Paulo): {on_gupy.url}"
+    if found:
+        assert file.attachment.filename == "Gupy-Acme.txt" and file.resume.resumo == ""
+        assert link in message.text and "Candidatura na Gupy (Diadema, São Paulo)" in message.html
+        assert job(1).url in message.text  # the LinkedIn link stays
+    else:
+        assert file.attachment.media_type == "application/pdf"
+        assert "Gupy" not in message.text
+
+
 async def test_the_tailored_resume_gets_its_own_score_shown_next_to_the_base_one(
     resume: Resume, contact: Contact
 ) -> None:

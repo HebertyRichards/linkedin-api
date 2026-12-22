@@ -55,8 +55,11 @@ def _resume_lines(tailored: TailoredFile | None, assessment: Assessment | None =
         if after.gaps:
             score.append("Ainda falta: " + ", ".join(after.gaps))
     language = f" ({tailored.translated_to.upper()})" if tailored.translated_to else ""
+    on_gupy = tailored.on_gupy
+    place = f" ({on_gupy.location})" if on_gupy and on_gupy.location else ""
     return [
         f"{kind} em anexo{language}: {tailored.attachment.filename}",
+        *([f"Candidatura na Gupy{place}: {on_gupy.url}"] if on_gupy else []),
         *([UNTRANSLATED] if tailored.untranslated else []),
         *score,
         *([f"Resumo: {clip(resume.resumo, 220)}"] if resume.resumo else []),

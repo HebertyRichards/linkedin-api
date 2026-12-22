@@ -147,12 +147,15 @@ class TailoredFile:
     standard: bool = False  # BR-006: the tailored one scored below the base, so this holds the base resume
     translated_to: str | None = None  # ADR 0011: the job's language, when the file was translated to it
     untranslated: bool = False  # a translation was due and failed: the file is in the resume's language
+    on_gupy: Job | None = None  # BR-022: a LinkedIn job, as Gupy lists it: that is where to apply
 
 
 _STANDARD = TailorChoice(resumo="", destaques=[], projeto="", habilidades=[])
 
 # The score of a job against another resume (JobAssessor.score_resume).
 ResumeScorer = Callable[[Job, JobDetails, Resume], Awaitable[Assessment | None]]
+# The same job on Gupy, or None (GupyPortalSource.find_same). Never raises.
+GupyLookup = Callable[[Job], Awaitable[Job | None]]
 
 
 def _as_resume(resume: Resume, tailored: TailoredResume) -> Resume:
@@ -379,9 +382,11 @@ class ResumeTailor:
         *,
         today: Callable[[], date] = _today,
         score: ResumeScorer | None = None,
+        find_on_gupy: GupyLookup | None = None,
     ) -> None:
         self._chat = chat
         self._score = score
+        self._find_on_gupy = find_on_gupy
         self._resume = resume
         self._contact = contact
         self._today = today
@@ -409,13 +414,15 @@ class ResumeTailor:
             logger.warning("Tailored resume of %s unusable: %d error(s)", job.key, e.error_count())
             return None
         known = self._resume.prompt_text(self._today())
-        tailored = self._content(job, build_tailored(self._resume, choice, details.description, known, job.title))
+        on_gupy = await self._find_on_gupy(job) if self._find_on_gupy and details.external_apply else None
+        gupy = job.source == "gupy" or on_gupy is not None
+        tailored = self._content(gupy, build_tailored(self._resume, choice, details.description, known, job.title))
         scored = await self._score(job, details, _as_resume(self._resume, tailored)) if self._score else None
         standard = base is not None and scored is not None and scored.score < base.score
         if standard:
             logger.info("Tailored resume of %s scored below the base one: the base resume goes", job.key)
             tailored = self._content(
-                job, build_tailored(self._resume, _STANDARD, details.description, known, job.title)
+                gupy, build_tailored(self._resume, _STANDARD, details.description, known, job.title)
             )
             scored = None
         # Last step: a translation says the same as the original, so the scores above hold for it too.
@@ -424,7 +431,7 @@ class ResumeTailor:
         result = await self._translated(job, details, tailored, target) if target and target != language else None
         if result is not None:
             resume, tailored, language, labels = result
-        attachment = await self._attachment(job, resume, tailored, language, labels)
+        attachment = await self._attachment(job, gupy, resume, tailored, language, labels)
         if attachment is None:
             return None
         file = TailoredFile(
@@ -434,15 +441,16 @@ class ResumeTailor:
             standard=standard,
             translated_to=language if result is not None else None,
             untranslated=bool(target and target != self._resume.idioma and result is None),
+            on_gupy=on_gupy,
         )
         if len(self._cache) >= _CACHE_SIZE:
             del self._cache[next(iter(self._cache))]
         self._cache[job.key] = file
         return file
 
-    def _content(self, job: Job, tailored: TailoredResume) -> TailoredResume:
+    def _content(self, gupy: bool, tailored: TailoredResume) -> TailoredResume:
         # Gupy takes no file: its ranking reads only the typed fields, so the job gets their text, no PDF.
-        return gupy_resume(self._resume, tailored) if job.source == "gupy" else tailored
+        return gupy_resume(self._resume, tailored) if gupy else tailored
 
     async def _translated(
         self, job: Job, details: JobDetails, tailored: TailoredResume, target: str
@@ -479,10 +487,10 @@ class ResumeTailor:
         return None
 
     async def _attachment(
-        self, job: Job, resume: Resume, tailored: TailoredResume, language: str, labels: Mapping[str, str]
+        self, job: Job, gupy: bool, resume: Resume, tailored: TailoredResume, language: str, labels: Mapping[str, str]
     ) -> Attachment | None:
         try:
-            if job.source == "gupy":
+            if gupy:
                 return Attachment(
                     filename=_filename(job, "Gupy", "txt"),
                     content=gupy_text(resume, tailored, _label(job)).encode(),

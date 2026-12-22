@@ -20,7 +20,7 @@ from app.services.commands import Commands
 from app.services.dispatcher import Dispatcher
 from app.services.llm import build_chats
 from app.services.resume_pdf import LABEL_KEYS, labels_for, unprintable_fields
-from app.services.tailor import ResumeTailor
+from app.services.tailor import GupyLookup, ResumeTailor
 from app.services.watcher import DIGEST_EVERY, INTERVAL_JITTER, Watcher
 from app.sources.base import JobSource
 from app.sources.gupy_portal import GupyPortalSource
@@ -55,11 +55,12 @@ async def run(settings: Settings, profile: tuple[Resume, Contact]) -> None:
 
     # One client for the whole process: a new one per call would redo DNS + TCP + TLS every time.
     async with httpx.AsyncClient() as client:
-        assessor, tailor = _ai_services(client, settings, profile)
+        gupy = GupyPortalSource(client)
+        assessor, tailor = _ai_services(client, settings, profile, gupy.find_same)
         watchdog = Watchdog(stall_after(settings.poll_interval_seconds))
         sources: list[JobSource] = [
             LinkedInGuestSource(client),
-            GupyPortalSource(client),
+            gupy,
             RemotarSource(client),
             HimalayasSource(client),
             WorkableSource(client),
@@ -128,12 +129,15 @@ def _profile(settings: Settings) -> tuple[Resume, Contact]:
 
 
 def _ai_services(
-    client: httpx.AsyncClient, settings: Settings, profile: tuple[Resume, Contact]
+    client: httpx.AsyncClient,
+    settings: Settings,
+    profile: tuple[Resume, Contact],
+    find_on_gupy: GupyLookup | None = None,
 ) -> tuple[JobAssessor, ResumeTailor]:
     resume, contact = profile
     score, tailor = build_chats(client, settings)
     assessor = JobAssessor(score, resume)
-    return assessor, ResumeTailor(tailor, resume, contact, score=assessor.score_resume)
+    return assessor, ResumeTailor(tailor, resume, contact, score=assessor.score_resume, find_on_gupy=find_on_gupy)
 
 
 def main() -> None:

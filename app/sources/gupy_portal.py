@@ -7,6 +7,7 @@ no cookies on purpose. Automated reading carries the same kind of terms risk as 
 
 import html
 import json
+import logging
 import re
 import unicodedata
 from datetime import datetime
@@ -19,6 +20,8 @@ from app.errors import SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.sources.base import Listed, TermSearchSource
 
+logger = logging.getLogger(__name__)
+
 SEARCH_URL = "https://portal.gupy.io/job-search/term={term}"
 _HEADERS = {"User-Agent": "linkedin-api-job-alert/0.1", "Accept": "text/html"}
 _NEXT_DATA = re.compile(r'<script[^>]*\bid="__NEXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL)
@@ -30,10 +33,22 @@ _EMPLOYMENT = {"vacancy_type_effective": "Efetivo (CLT)", "vacancy_legal_entity"
 # The search has no country field. A job in Brazil comes with its state; a job abroad (Lisbon, Coimbra) with its
 # city and an empty state. So a filled state means Brazil, which JOB_LOCATION may name either way.
 _BRAZIL = {"brazil", "brasil"}
+_WORDS = re.compile(r"\bs[./]a\b|[a-z0-9+#]+")  # "S/A" and "S.A." are one word
+# Words one site adds to a company's name and the other leaves out: "Gertec" / "Gertec Brasil".
+_GENERIC = {*_BRAZIL, "grupo", "group", "sa", "s/a", "s.a", "ltda"}
 
 
 def _plain(text: str) -> str:
     return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().strip().lower()
+
+
+def _squashed(text: str) -> str:
+    """For comparing names across sites: "Back-end" and "Backend " are the same."""
+    return "".join(_WORDS.findall(_plain(text)))
+
+
+def _company(name: str) -> str:
+    return "".join(word for word in _WORDS.findall(_plain(name)) if word not in _GENERIC)
 
 
 class _Item(BaseModel):
@@ -129,6 +144,34 @@ class GupyPortalSource(TermSearchSource):
         except SourceUnavailableError:
             self._breaker.record_failure()
             raise
+
+    async def find_same(self, job: Job) -> Job | None:
+        """`job`, from another source, as Gupy lists it: the same title and company (BR-022). None when there is no
+        such job or the search is down. Of several, the first in the job's place; without one, the newest."""
+        company = _company(job.company)
+        if not company or not self._breaker.allow():
+            return None
+        try:
+            raw_jobs = await self._fetch_term(job.title, None)
+        except SourceUnavailableError as e:
+            logger.warning("Gupy lookup of %s failed: %s", job.key, e)
+            return None
+        self._breaker.record_success()
+        newest: Job | None = None
+        for raw in raw_jobs:
+            try:
+                item = _Item.model_validate(raw)
+                listed = item.job()
+            except ValueError:
+                continue
+            if _squashed(listed.title) != _squashed(job.title):
+                continue
+            if company != _company(listed.company) and _squashed(job.company) != _squashed(listed.site):
+                continue
+            if item.in_location(job.location):
+                return listed
+            newest = newest or listed  # Gupy lists the newest first
+        return newest
 
     def _read(self, raw: object, now: datetime, location: str) -> Listed:
         item = _Item.model_validate(raw)

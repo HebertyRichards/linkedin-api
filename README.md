@@ -73,7 +73,11 @@ every ~30 min (±20%), all sources at the same time (one asyncio task each; sear
   PDF, with a preview in the card (summary, top highlights, projects). The AI only picks and orders what
   the resume YAML already has and rewrites the summary; the code checks every pick and drops a summary
   that names a technology or a seniority level the resume does not have. Telegram gets the PDF right after
-  the text; WhatsApp gets the text only.
+  the text; WhatsApp gets the text only. A Gupy job gets a text file to paste into Gupy's fields instead of the PDF.
+- **A LinkedIn job that applies on Gupy gets that text too,** plus the Gupy link and place. LinkedIn hides the
+  destination behind the login, so a job scored 50+ with an external application is looked up on Gupy's public search
+  by title and company (one request). Not found, or Gupy down: it goes with the PDF, as before. See
+  [ADR 0013](docs/adr/0013-vaga-do-linkedin-procurada-na-gupy.md).
 - **A job in another language gets the resume in that language.** The score reads the job's language; when it
   is not the one the resume YAML declares (`idioma`), the tailored resume is translated by the AI as the last
   step, and the code checks every item against its original (no new technology, number, language level or

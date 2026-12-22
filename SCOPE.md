@@ -15,7 +15,8 @@ Quem usa lê o aviso e se candidata por conta própria.
 - **Ler vagas** de fontes públicas, sem chave, login nem cookie: LinkedIn (busca `jobs-guest`), Gupy, Remotar,
   Himalayas e Workable (ADR 0002, ADR 0007).
 - **Dar nota** de 0 a 100 a cada vaga nova com uma IA, e descartar as que não valem o aviso (ADR 0012).
-- **Ajustar o currículo** à vaga: PDF para as fontes que pedem arquivo, texto dos campos para a Gupy (ADR 0008).
+- **Ajustar o currículo** à vaga: PDF para as fontes que pedem arquivo, texto dos campos para a Gupy (ADR 0008),
+  inclusive na vaga do LinkedIn que se candidata lá (ADR 0013).
 - **Traduzir o currículo ajustado** para o idioma da vaga, quando ele não é o do YAML (ADR 0011).
 - **Avisar** por email (Resend), WhatsApp (Evolution) ou Telegram (Bot API), com principal e reserva (ADR 0006).
 - **Resumo** das vagas dos últimos 7 dias no boot e a cada 6 horas, e **comandos** no Telegram (`/resumo`, `/vagas`, `/status`).
@@ -69,6 +70,8 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Vaga abaixo de 50, fora do modelo de trabalho escolhido (presencial, por padrão) ou encerrada não chega em canal
     nenhum.
   - Vaga 50+ chega com as duas notas e com o currículo ajustado (o texto da Gupy, numa vaga da Gupy).
+  - Vaga do LinkedIn com candidatura externa achada na Gupy chega com o texto da Gupy e o link de lá; não achada, ou
+    com a Gupy fora, chega com o PDF.
   - Vaga 50+ em outro idioma chega com o anexo nesse idioma, ou no idioma do YAML com "Tradução indisponível".
   - Com o principal fora (breaker aberto, ou WhatsApp sem `open`), o aviso chega pela reserva no mesmo ciclo.
   - Com todos os canais fora, nada é marcado, e o próximo ciclo reenvia.

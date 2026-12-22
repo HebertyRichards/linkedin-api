@@ -136,6 +136,16 @@ def test_job_page_gives_description_and_criteria() -> None:
     assert (details.seniority, details.employment_type) == ("Entry level", "Full-time")
 
 
+def test_job_page_says_when_the_application_is_outside_linkedin() -> None:
+    # The marker observed on the live page: the destination itself is behind the sign-in.
+    offsite = (
+        '<div class="contextual-sign-in-modal" '
+        'data-impression-id="public_jobs_apply-link-offsite_contextual-sign-in-modal"></div>' + JOB_PAGE
+    )
+    assert parse_details(offsite).external_apply is True
+    assert parse_details(JOB_PAGE).external_apply is False
+
+
 def test_job_page_without_description_is_a_failure() -> None:
     with pytest.raises(SourceUnavailableError, match="without a description"):
         parse_details("<html><body><h1>Let's do a quick security check</h1></body></html>")

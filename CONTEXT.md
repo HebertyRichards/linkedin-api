@@ -115,7 +115,23 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Why:** a IA da Gupy só lê Experiência e Habilidades, não lê o PDF e não tem campo de projetos (ADR 0008).
 - **Enforced in:** `ResumeTailor.tailor` em `app/services/tailor.py`; `gupy_resume` e `gupy_text` em
   `app/services/gupy_text.py`.
-- **Exceptions:** none
+- **Exceptions:** vale também para a vaga do LinkedIn que se candidata na Gupy (BR-022).
+
+### BR-022: Vaga do LinkedIn que se candidata na Gupy
+
+- **Rule:** vaga do LinkedIn com candidatura fora dele é procurada na busca pública da Gupy pelo título, só depois de
+  tirar nota 50 ou mais. É a mesma vaga quando o título e a empresa são iguais, sem contar acento, maiúscula, espaço,
+  pontuação e palavras como "Brasil" e "Grupo"; a empresa também vale pelo subdomínio de carreira. Achada, ela segue o
+  BR-009 (só o texto, sem PDF) e a mensagem mostra o link e o local da vaga na Gupy. Havendo mais de uma, vale a do
+  local da vaga; sem nenhuma nele, a mais nova. Não achada, ou com a busca da Gupy fora, a vaga sai com o PDF.
+- **Why:** o formato certo depende de onde a pessoa se candidata, não de onde a vaga foi lida. O LinkedIn esconde o
+  destino atrás do login e mostra só que ele é externo (ADR 0013). O local não decide sozinho: a mesma vaga aparece com
+  cidades diferentes nos dois sites.
+- **Enforced in:** `JobDetails.external_apply`, lido em `app/sources/linkedin_guest.py`; `GupyPortalSource.find_same`
+  em `app/sources/gupy_portal.py`; `ResumeTailor.tailor` em `app/services/tailor.py`; `_resume_lines` em
+  `app/services/messages.py`.
+- **Exceptions:** vaga confidencial, ou com título ou empresa escritos de outro jeito na Gupy, não é reconhecida e sai
+  com o PDF.
 
 ### BR-010: O contato nunca vai para a IA
 
@@ -259,7 +275,7 @@ Números que o código segue; mudar um deles é mudar uma regra.
 | Dependência | Breaker abre após | Fica aberto | Observação |
 |---|---|---|---|
 | LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 429 ou 999 abre na hora; respeita `Retry-After` |
-| Gupy, Remotar, Himalayas, Workable | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas |
+| Gupy, Remotar, Himalayas, Workable | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy |
 | IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |
 | Evolution | 5 falhas | 30 s | sem idempotência: repete só se a conexão falhou antes do envio, ou em 5xx |
@@ -323,6 +339,10 @@ idioma.
 **Texto da Gupy**:
 O currículo ajustado no formato dos campos de Experiência e Habilidades da Gupy; vai no lugar do PDF.
 
+**Candidatura externa**:
+Vaga do LinkedIn cujo botão de candidatura abre outro site; o LinkedIn não diz qual sem login.
+_Avoid_: Easy Apply (é o contrário: a candidatura feita dentro do LinkedIn)
+
 **Canal**:
 Um meio de aviso: email (Resend), WhatsApp (Evolution) ou Telegram (Bot API).
 
@@ -335,4 +355,5 @@ Um meio de aviso: email (Resend), WhatsApp (Evolution) ou Telegram (Bot API).
 
 ## Flagged ambiguities
 
-- A mesma vaga publicada em duas fontes chega duas vezes: deduplicar por título e empresa foi descartado.
+- A mesma vaga publicada em duas fontes chega duas vezes: deduplicar por título e empresa foi descartado. O BR-022
+  compara os dois só para escolher o formato do anexo, não para esconder uma das vagas.
