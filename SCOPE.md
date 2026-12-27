@@ -20,6 +20,7 @@ Quem usa lê o aviso e se candidata por conta própria.
 - **Traduzir o currículo ajustado** para o idioma da vaga, quando ele não é o do YAML (ADR 0011).
 - **Avisar** por email (Resend), WhatsApp (Evolution) ou Telegram (Bot API), com principal e reserva (ADR 0006).
 - **Resumo** das vagas dos últimos 7 dias no boot e a cada 6 horas, e **comandos** no Telegram (`/resumo`, `/vagas`, `/status`).
+- **Relatório diário** opcional em PDF, com as vagas enviadas e as falhas do dia, para `ADMIN_EMAIL_TO` (ADR 0014).
 - **Lembrar o que já foi tratado**, em memória ou num arquivo (ADR 0004).
 
 ## Fora do escopo
@@ -41,11 +42,14 @@ Cada item tem a condição em que ele voltaria a ser discutido.
 ## Regras que toda mudança respeita
 
 - **Sem custo fixo.** Fontes públicas, plano grátis da IA e dos canais. Algo pago só entra com um ADR.
-- **Dados mínimos.** O estado guarda só `fonte:id` e a data; o bloco `contato` do currículo nunca vai para a IA;
+- **Dados mínimos.** O estado guarda só `fonte:id` e a data (e, com o relatório diário, título, empresa, nota e
+  motivo das vagas enviadas, até o relatório sair, e linhas de log já mascaradas); o bloco `contato` do currículo
+  nunca vai para a IA;
   log sem segredo, sem corpo e com email e telefone mascarados (`AGENTS.md`, princípio 4).
 - **Dado de fonte e de IA é dado não confiável.** Passa por schema com limite de tamanho antes de qualquer uso; o
   link é montado pelo id.
-- **Um destino por canal.** O worker manda só para `EMAIL_TO`, `WHATSAPP_TO` e `TELEGRAM_CHAT_ID`, e não lê contatos.
+- **Um destino por canal.** O worker manda vaga só para `EMAIL_TO`, `WHATSAPP_TO` e `TELEGRAM_CHAT_ID`, o relatório
+  diário e o aviso de fonte caída só para `ADMIN_EMAIL_TO`, quando preenchida, e não lê contatos.
 - **Vaga não se perde.** Ela só vira vista depois que um canal aceitou o aviso (CONTEXT.md, BR-003).
 
 ## Limites aceitos
@@ -87,9 +91,16 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Título com `<`, `&` ou `'` chega intacto; um aviso acima de 4096 caracteres chega inteiro, em várias mensagens.
   - Mensagem de outro chat não roda nada nem recebe resposta.
   - Com o robô bloqueado ou o token revogado, o aviso sai pela reserva.
+- **Relatório diário**
+  - Sem `ADMIN_EMAIL_TO`, nenhuma tarefa, contagem ou arquivo a mais existe, e o aviso de fonte caída vai pelos canais
+    das vagas; com ela, vai só para esse email.
+  - Com ela, o PDF do dia anterior chega depois da meia-noite de Brasília, com zeros num dia parado.
+  - Com o Resend fora, os avisos de vaga seguem, e o relatório sai quando ele voltar.
+  - Com `STATE_FILE`, um deploy no meio do dia não zera a contagem.
 - **Segredos e dados**
   - Nenhum valor de segredo aparece em log, nem o token do Telegram nos erros.
-  - O estado gravado contém só ids e datas.
+  - O estado gravado contém só ids e datas; o do relatório, as vagas enviadas do dia (sem
+    currículo), apagadas depois do envio, e linhas de log mascaradas.
 
 ## Como manter estes documentos
 

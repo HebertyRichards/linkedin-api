@@ -44,6 +44,13 @@ _FAILURES_LIMIT = 1000
 _ANY_BUT_ONSITE = WorkplaceFilter()
 
 
+def stall_after(interval_seconds: int) -> float:
+    """How long the loop may go without a heartbeat. The longest normal silence is one sleep (the interval
+    +20%) or one step: a cycle that scores and tailors 10 jobs, with the LLM waiting out its per-minute
+    limit, takes up to ~50 min. One more hour of margin, so only a real stall restarts the worker."""
+    return max(interval_seconds * (1 + INTERVAL_JITTER), 3600.0) + 3600.0
+
+
 def _interleaved(answered: list[list[Job]]) -> list[Job]:
     """The jobs of every search, one of each search in turn, without repeats: read one search after the other,
     the first source (LinkedIn, up to 30 jobs a search) would fill /vagas and the digest's first rounds alone."""
@@ -112,6 +119,8 @@ class Watcher:
         tailor: Tailor | None = None,
         workplaces: WorkplaceFilter = _ANY_BUT_ONSITE,
         heartbeat: Callable[[], None] = lambda: None,
+        alerts: Dispatcher | None = None,
+        service: str = "linkedin-api",
     ) -> None:
         self._sources = {source.name: source for source in sources}
         self._heartbeat = heartbeat
@@ -119,6 +128,8 @@ class Watcher:
         self._tailor = tailor
         self._workplaces = workplaces
         self._dispatcher = dispatcher
+        self._alerts = alerts or dispatcher  # source-down alerts: the admin's email when there is one (BR-020)
+        self._service = service
         self._store = store
         self._searches = list(searches)
         self._location = location
@@ -442,5 +453,5 @@ class Watcher:
             return
         since = self._failing_since.setdefault(name, now)
         if name not in self._down_alert_sent and now - since >= SOURCE_DOWN_ALERT_AFTER:
-            if await self._dispatcher.deliver(source_down_message(since, name)) is not None:
+            if await self._alerts.deliver(source_down_message(since, name, self._service)) is not None:
                 self._down_alert_sent.add(name)

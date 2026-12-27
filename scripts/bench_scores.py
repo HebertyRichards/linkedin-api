@@ -18,7 +18,8 @@ import httpx
 
 from app.config.settings import get_settings
 from app.errors import SourceUnavailableError
-from app.main import _ai_services, _profile
+from app.services.ai import build_ai
+from app.services.profile import load_profile
 from app.services.tailor import MIN_SCORE
 from app.sources.base import JobSource
 from app.sources.gupy_portal import GupyPortalSource
@@ -28,7 +29,7 @@ from app.sources.linkedin_guest import LinkedInGuestSource
 async def bench(limit: int) -> None:
     settings = get_settings()
     async with httpx.AsyncClient() as client:
-        assessor, tailor = _ai_services(client, settings, _profile(settings))
+        assessor, tailor = build_ai(client, settings, load_profile(settings))
         sources: list[JobSource] = [LinkedInGuestSource(client), GupyPortalSource(client)]
         deltas: list[int] = []
         missing: Counter[str] = Counter()  # gaps left after tailoring: what the resume itself lacks

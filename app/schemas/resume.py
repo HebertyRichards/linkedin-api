@@ -1,7 +1,7 @@
 import re
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -117,6 +117,13 @@ class Contact(_Model):
 
 class _ContactBlock(_Model):
     contato: Contact
+
+
+class Profile(NamedTuple):
+    """The person of this worker. Only `resume` may reach a prompt."""
+
+    resume: Resume
+    contact: Contact
 
 
 class TailoredResume(_Model):

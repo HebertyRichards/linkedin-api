@@ -72,7 +72,7 @@ class SeenStore:
             return
         payload = _State(searches=sorted(self._searches), seen=self._seen).model_dump_json()
         try:
-            await asyncio.to_thread(_write_atomic, self._path, payload)
+            await asyncio.to_thread(write_atomic, self._path, payload)
         except OSError as e:
             # Memory still holds the state: the worker keeps going and a restart is what would repeat alerts.
             logger.error("Could not write the state file: %s", e)
@@ -85,7 +85,7 @@ def _day(value: str) -> date:
         return date.min
 
 
-def _write_atomic(path: Path, payload: str) -> None:
+def write_atomic(path: Path, payload: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp")
     tmp.write_text(payload, encoding="utf-8")

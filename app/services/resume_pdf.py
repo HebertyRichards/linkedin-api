@@ -116,7 +116,7 @@ def _mapped(text: str) -> str:
     return "".join(map(_plain, text.translate(_TO_LATIN1)))
 
 
-def _latin1(text: str) -> str:
+def latin1(text: str) -> str:
     return _mapped(text).encode("latin-1", "replace").decode("latin-1")
 
 
@@ -162,17 +162,26 @@ class _Pdf(FPDF):
         self.ln(3)
         self.set_font("Helvetica", "B", 12)
         self.set_text_color(*_ACCENT)
-        self.cell(0, 7, _latin1(text.upper()), new_x="LMARGIN", new_y="NEXT")
+        self.cell(0, 7, latin1(text.upper()), new_x="LMARGIN", new_y="NEXT")
         self.set_text_color(0, 0, 0)
 
     def line_text(self, text: str, *, style: str = "", size: float = 10, height: float = 5) -> None:
         self.set_font("Helvetica", style, size)
-        self.multi_cell(0, height, _latin1(text), new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, height, latin1(text), new_x="LMARGIN", new_y="NEXT")
 
     def bullet(self, text: str) -> None:
         self.set_font("Helvetica", "", 10)
         self.set_x(self.l_margin + 3)
-        self.multi_cell(0, 5, _latin1(f"- {text}"), new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, 5, latin1(f"- {text}"), new_x="LMARGIN", new_y="NEXT")
+
+
+def new_pdf() -> _Pdf:
+    pdf = _Pdf(format="A4")
+    pdf.set_creation_date(_CREATED)
+    pdf.set_margins(15, 12, 15)
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+    return pdf
 
 
 def render_pdf(
@@ -184,14 +193,10 @@ def render_pdf(
     language: str,
     labels: Mapping[str, str],
 ) -> bytes:
-    pdf = _Pdf(format="A4")
-    pdf.set_creation_date(_CREATED)
-    pdf.set_margins(15, 12, 15)
-    pdf.set_auto_page_break(auto=True, margin=12)
-    pdf.add_page()
+    pdf = new_pdf()
 
     pdf.set_font("Helvetica", "B", 18)
-    pdf.cell(0, 9, _latin1(contact.nome), align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 9, latin1(contact.nome), align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.line_text(title, size=11, height=6)
     details = " | ".join(part for part in (contact.telefone, contact.email, contact.cidade) if part)
     links = " | ".join(part for part in (contact.linkedin, contact.github, contact.portfolio) if part)

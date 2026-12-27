@@ -9,7 +9,7 @@ from app.schemas.job import Assessment, Job, JobDetails
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
 from app.services.gupy_text import MAX_SKILLS, gupy_text
 from app.services.messages import job_message
-from app.services.resume_pdf import LABELS, _latin1, render_pdf
+from app.services.resume_pdf import LABELS, latin1, render_pdf
 from app.services.tailor import (
     ResumeTailor,
     TailorChoice,
@@ -135,7 +135,7 @@ def test_pdf_renders_llm_punctuation_and_is_the_same_every_time(resume: Resume, 
 @pytest.mark.parametrize("char", ["\u2010", "\u2011", "\u2012", "\u2212", "\u2013"])
 def test_pdf_text_turns_any_dash_into_a_hyphen_not_a_question_mark(char: str) -> None:
     # The PDF showed "full?stack" and "Front?end" for a hyphen the LLM wrote (seen on 2026-11-18).
-    assert _latin1(f"full{char}stack\u202fe\u2009Front{char}end") == "full-stack e Front-end"
+    assert latin1(f"full{char}stack\u202fe\u2009Front{char}end") == "full-stack e Front-end"
 
 
 async def test_tailor_builds_the_pdf_once_and_never_sends_contact_data(resume: Resume, contact: Contact) -> None:

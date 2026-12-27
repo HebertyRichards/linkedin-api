@@ -16,6 +16,7 @@ results/
 # Local state file when STATE_FILE points inside the repo.
 *.json.tmp
 seen.json
+daily-report.json
 
 .idea/
 .vscode/

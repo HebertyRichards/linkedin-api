@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr = Field(default=SecretStr(""))
     telegram_chat_id: str = Field(default="")
 
+    # Who runs the worker: gets the daily report (BR-023) and the source-down alerts (BR-020). Empty: no report,
+    # and the alerts go by the channels of the jobs.
+    admin_email_to: str = Field(default="")
+    railway_service_name: str = Field(default="linkedin-api")  # set by Railway; tells two workers apart
+
     notify_primary: Channel = Field(default="whatsapp")
 
     llm_api_url: str = Field(default="https://api.groq.com/openai/v1")
@@ -99,7 +104,7 @@ class Settings(BaseSettings):
             raise ValueError(f"must be state codes such as SP,RJ or {ANYWHERE}; unknown: {', '.join(sorted(unknown))}")
         return ",".join(sorted(codes))
 
-    @field_validator("email_to", "email_from")
+    @field_validator("email_to", "email_from", "admin_email_to")
     @classmethod
     def _email(cls, v: str, info: ValidationInfo) -> str:
         v = v.strip()
@@ -151,7 +156,11 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _channels_complete(self) -> Self:
         required = {
-            "email": {"RESEND_API_KEY": self.resend_api_key.get_secret_value(), "EMAIL_TO": self.email_to},
+            # ADMIN_EMAIL_TO needs the key too, and with it the key may come without EMAIL_TO.
+            "email": {
+                "RESEND_API_KEY": self.resend_api_key.get_secret_value(),
+                "EMAIL_TO": self.email_to or self.admin_email_to,
+            },
             "whatsapp": {
                 "EVOLUTION_API_URL": self.evolution_api_url,
                 "EVOLUTION_API_KEY": self.evolution_api_key.get_secret_value(),

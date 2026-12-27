@@ -24,6 +24,7 @@ def setup_logging(level: str, json_logs: bool) -> None:
         handler.setFormatter(JsonFormatter())
     else:
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    handler.setLevel(level)  # the daily report may lower a logger's own level; what is printed stays the same
     logging.basicConfig(level=level, handlers=[handler], force=True)
     # httpx logs every request URL at INFO.
     for name in ("httpx", "httpcore"):

@@ -1,0 +1,56 @@
+{# The job alert, in the three layouts the channels need. Look and fixed texts live here; what each line says about
+   the score and the resume comes ready from services/messages.py.
+   heading: title of the message. jobs / job: JobView (title, url, details, score, score_lines, resume_lines). #}
+{% set action = "Ver vaga e se candidatar" %}
+{# Inline styles only: Gmail and Outlook drop <style> blocks and external CSS. #}
+{% set card = "border:1px solid #d0d7de;border-radius:8px;padding:12px 16px;margin:0 0 12px;font-family:Arial,sans-serif" %}
+{% set resume = "background:#f6f8fa;border-radius:6px;padding:8px 12px;margin-top:8px;font-size:13px" %}
+{% set button = "display:inline-block;margin-top:10px;padding:6px 12px;background:#1a4d8f;color:#ffffff;border-radius:6px;text-decoration:none" %}
+{% if layout == "email" %}
+<h2 style="font-family:Arial,sans-serif">{{ heading }}</h2>
+{% for job in jobs %}
+<div style="{{ card }}">
+  {% if job.score is not none %}
+  <div style="font-size:13px;color:#1a4d8f"><b>{{ job.score }}/100</b></div>
+  {% endif %}
+  <a href="{{ job.url }}" style="font-size:16px;font-weight:bold;color:#1f2328">{{ job.title }}</a>
+  <div style="color:#57606a">{{ job.details }}</div>
+  {% for line in job.score_lines %}
+  <div style="margin-top:4px">{{ line }}</div>
+  {% endfor %}
+  {% if job.resume_lines %}
+  <div style="{{ resume }}">
+    <b>{{ job.resume_lines[0] }}</b>
+    {% for line in job.resume_lines[1:] %}
+    <br>{{ line }}
+    {% endfor %}
+  </div>
+  {% endif %}
+  <a href="{{ job.url }}" style="{{ button }}">{{ action }}</a>
+</div>
+{% endfor %}
+{% elif layout == "telegram_heading" %}
+<b>{{ heading|tg }}</b>
+{% elif layout == "telegram_job" %}
+{# Telegram shows every line break, and takes few tags: https://core.telegram.org/bots/api#html-style #}
+<b>{{ job.title|tg }}</b>
+{{ job.details|tg }}
+{% for line in job.score_lines + job.resume_lines %}
+{{ line|tg }}
+{% endfor %}
+<a href="{{ job.url }}">{{ action }}</a>
+{% elif layout == "text" %}
+{# WhatsApp (*bold*) and the plain-text side of the email: no HTML, so nothing to escape. #}
+{% autoescape false %}
+*{{ heading }}*
+{% for job in jobs %}
+
+*{{ job.title }}*
+{{ job.details }}
+{% for line in job.score_lines + job.resume_lines %}
+{{ line }}
+{% endfor %}
+{{ job.url }}
+{% endfor %}
+{% endautoescape %}
+{% endif %}

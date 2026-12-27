@@ -8,11 +8,11 @@ import httpx
 import pytest
 
 from app.channels.email import EmailNotifier
+from app.channels.factory import build_channels
 from app.channels.telegram import MAX_TEXT, TelegramInbox, TelegramNotifier, chunks
 from app.channels.whatsapp import WhatsAppNotifier
 from app.config.logging_config import setup_logging
 from app.errors import ChannelRejectedError, ChannelUnavailableError
-from app.main import build_channels
 from app.services.messages import job_message
 from app.services.tailor import TailoredFile
 from tests.helpers import DETAILS, TELEGRAM, TELEGRAM_TOKEN, WHATSAPP, FakeTailor, job, make_settings

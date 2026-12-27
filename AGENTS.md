@@ -35,22 +35,28 @@ their trade-offs: [docs/adr/](docs/adr/).
 
 ```
 app/
-  main.py                  # boot, signal handling, wiring
+  main.py                  # boot, signal handling, wiring: only calls the builders below, no rule lives here
   config/                  # settings (env validation), logging
   errors.py                # SourceUnavailableError, RetryableError, Channel*Error
   schemas/job.py           # Job, JobDetails, Assessment: the boundary for source and LLM data
-  schemas/resume.py        # resume YAML without the contact block (the only part an LLM sees)
+  schemas/resume.py        # resume YAML without the contact block (the only part an LLM sees); Profile = resume + contact
   sources/                 # JobSource protocol + DetailsCache + linkedin_guest (public search page) +
                            # gupy_portal (__NEXT_DATA__ JSON of portal.gupy.io) + remotar, himalayas,
-                           # workable (public JSON); all read on every cycle, at the same time
-  channels/                # Notifier protocol + email (Resend) + whatsapp (Evolution) + telegram (Bot API)
+                           # workable (public JSON); all read on every cycle, at the same time; factory (build_sources)
+  channels/                # Notifier protocol + email (Resend) + whatsapp (Evolution) + telegram (Bot API) +
+                           # factory (build_channels)
   services/                # watcher (the cycle), dispatcher (primary -> fallback), messages (text),
+                           # profile (reads and checks the resume at boot), ai (builds assessor + tailor),
                            # llm (chat client, one breaker per model), assessor (job score),
                            # tailor (resume for jobs scored 50+), resume_pdf (fpdf2 render),
                            # gupy_text (the same resume as text for Gupy's typed fields; also for a LinkedIn job
-                           # that applies on Gupy, found by GupyPortalSource.find_same)
+                           # that applies on Gupy, found by GupyPortalSource.find_same),
+                           # daily_report (optional, ADMIN_EMAIL_TO: its own task) + report_pdf
   state/seen_store.py      # seen job keys + baselines; memory or STATE_FILE
-  utils/                   # circuit_breaker, retry, mask, watchdog (exit 1 on a stalled loop),
+  state/daily_stats.py     # counts of each day for the daily report, and the log handler that counts failures
+  templates/               # the look, one file each (ADR 0015): job_alert.html (email, Telegram, text) and
+                           # daily_report_pdf.html; services hand them the texts ready, never HTML
+  utils/                   # templates (render), circuit_breaker, retry, mask, watchdog (exit 1 on a stalled loop),
                            # search_query (NOT terms and OR alternatives of a search), html_text
 tests/
 ```
@@ -64,10 +70,11 @@ tests/
 - **The watcher** only decides what is new and what is marked as seen. A job is marked **only after**
   a channel accepted it.
 - **New source:** a class with the `JobSource` shape (`name`, `pages_need_requests`, `fetch_recent`,
-  `fetch_details`), added to the `sources` list in `main.py`; its name and id shape go in `Source`,
+  `fetch_details`), added to `build_sources` (`sources/factory.py`); its name and id shape go in `Source`,
   `SOURCE_LABELS` and `_ID_SHAPES` (`schemas/job.py`). A search that already brings the description (no OR/NOT)
   subclasses `TermSearchSource` (`sources/base.py`) and writes only `_fetch_term` and `_read`.
-- **New channel:** a class with the `Notifier` shape, wired in `main.py`. Nothing else changes.
+- **New channel:** a class with the `Notifier` shape, added to `build_channels`
+  (`channels/factory.py`). Nothing else changes.
 
 ## Docs
 
@@ -84,6 +91,6 @@ the real result.
 ## Conventions
 
 - Comments in English, short, only where the code does not explain itself.
-- User-facing message text (`services/messages.py`) is in Portuguese.
+- User-facing message text (`services/messages.py`, `templates/`) is in Portuguese.
 - Never read or commit `.env`. Use `.env.example` as the reference.
 - Dependencies: edit `requirements.in`, then `make lock`.

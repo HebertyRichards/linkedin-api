@@ -1,17 +1,20 @@
 import hashlib
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 
-from app.channels.base import Message
-from app.schemas.job import SOURCE_LABELS, Assessment, Job, Source, clip
+from app.channels.base import Attachment, Message
+from app.schemas.job import SOURCE_LABELS, Assessment, Job, SentJob, Source, clip
 from app.services.tailor import MIN_SCORE, TailoredFile
+from app.utils.templates import render
 
 # Up to this many new jobs in one cycle go out one message each; more than that are grouped.
 SINGLE_LIMIT = 3
 MAX_PER_MESSAGE = 10
 RESUME_DOWN = "Currículo ajustado indisponível no momento."
 UNTRANSLATED = "Tradução indisponível: o currículo vai no idioma original."
+_JOB_ALERT = "job_alert.html"
 
 
 def batches(jobs: Sequence[Job]) -> list[list[Job]]:
@@ -68,48 +71,26 @@ def _resume_lines(tailored: TailoredFile | None, assessment: Assessment | None =
     ]
 
 
-# Inline styles only: Gmail and Outlook drop <style> blocks and external CSS.
-_CARD = "border:1px solid #d0d7de;border-radius:8px;padding:12px 16px;margin:0 0 12px;font-family:Arial,sans-serif"
-_PREVIEW = "background:#f6f8fa;border-radius:6px;padding:8px 12px;margin-top:8px;font-size:13px"
-_BUTTON = (
-    "display:inline-block;margin-top:10px;padding:6px 12px;background:#1a4d8f;color:#ffffff;"
-    "border-radius:6px;text-decoration:none"
-)
+@dataclass(frozen=True)
+class JobView:
+    """One job as templates/job_alert.html shows it: every text ready, nothing escaped."""
+
+    title: str
+    url: str
+    details: str
+    score: int | None
+    score_lines: list[str]
+    resume_lines: list[str]
 
 
-def _card(job: Job, assessment: Assessment | None, preview: list[str]) -> str:
-    score = f'<div style="font-size:13px;color:#1a4d8f"><b>{assessment.score}/100</b></div>' if assessment else ""
-    lines = "".join(f'<div style="margin-top:4px">{escape(line)}</div>' for line in _score_lines(assessment))
-    resume = (
-        f'<div style="{_PREVIEW}"><b>{escape(preview[0])}</b>'
-        + "".join(f"<br>{escape(line)}" for line in preview[1:])
-        + "</div>"
-        if preview
-        else ""
+def _sent(job: Job, assessment: Assessment | None) -> SentJob:
+    return SentJob(
+        title=job.title,
+        company=job.company,
+        source=job.source,
+        score=assessment.score if assessment else None,
+        reasons=assessment.reasons if assessment else "",
     )
-    return (
-        f'<div style="{_CARD}">{score}'
-        f'<a href="{job.url}" style="font-size:16px;font-weight:bold;color:#1f2328">{escape(job.title)}</a>'
-        f'<div style="color:#57606a">{escape(_details(job))}</div>{lines}{resume}'
-        f'<a href="{job.url}" style="{_BUTTON}">Ver vaga e se candidatar</a></div>'
-    )
-
-
-def _tg(text: str) -> str:
-    # Telegram knows only &lt; &gt; &amp; &quot;: the &#x27; that escape() writes for ' is a 400.
-    return escape(text, quote=False)
-
-
-def _telegram_block(job: Job, assessment: Assessment | None, preview: list[str]) -> str:
-    href = _tg(job.url).replace('"', "&quot;")
-    lines = (
-        f"<b>{_tg(job.title)}</b>",
-        _tg(_details(job)),
-        *map(_tg, _score_lines(assessment)),
-        *map(_tg, preview),
-        f'<a href="{href}">Ver vaga e se candidatar</a>',
-    )
-    return "\n".join(line for line in lines if line)
 
 
 def job_message(
@@ -126,8 +107,17 @@ def job_message(
     keys = tuple(job.key for job in jobs)
     listing = heading is not None  # read before the default heading below is set
 
-    def preview(job: Job) -> list[str]:
-        return [] if listing else _resume_lines(files.get(job.key), scores.get(job.key))
+    views = [
+        JobView(
+            title=job.title,
+            url=job.url,
+            details=_details(job),
+            score=scores[job.key].score if job.key in scores else None,
+            score_lines=_score_lines(scores.get(job.key)),
+            resume_lines=[] if listing else _resume_lines(files.get(job.key), scores.get(job.key)),
+        )
+        for job in jobs
+    ]
 
     if heading is not None:
         subject = heading
@@ -139,21 +129,7 @@ def job_message(
     else:
         subject = heading = f"{len(jobs)} novas vagas"
 
-    text_items = [
-        "\n".join(
-            line
-            for line in (
-                f"*{job.title}*",
-                _details(job),
-                *_score_lines(scores.get(job.key)),
-                *preview(job),
-                job.url,
-            )
-            if line
-        )
-        for job in jobs
-    ]
-    text = f"*{heading}*\n\n" + "\n\n".join(text_items)
+    text = render(_JOB_ALERT, layout="text", heading=heading, jobs=views)
     attachments = tuple(files[job.key].attachment for job in jobs if job.key in files)
     # Body and files are part of the key: a new score for the same jobs is a new message, never a 409 from Resend.
     fingerprint = hashlib.sha256((",".join(sorted(keys)) + text).encode())
@@ -162,19 +138,34 @@ def job_message(
     return Message(
         subject=subject,
         text=text,
-        html=f'<h2 style="font-family:Arial,sans-serif">{heading}</h2>'
-        + "".join(_card(job, scores.get(job.key), preview(job)) for job in jobs),
+        html=render(_JOB_ALERT, layout="email", heading=heading, jobs=views),
         telegram_blocks=(
-            f"<b>{heading}</b>",
-            *(_telegram_block(job, scores.get(job.key), preview(job)) for job in jobs),
+            render(_JOB_ALERT, layout="telegram_heading", heading=heading),
+            *(render(_JOB_ALERT, layout="telegram_job", job=view) for view in views),
         ),
         idempotency_key=f"jobs-{fingerprint.hexdigest()[:32]}",
         keys=keys,
         attachments=attachments,
+        sent_jobs=() if listing else tuple(_sent(job, scores.get(job.key)) for job in jobs),
     )
 
 
-def source_down_message(since: datetime, source: Source) -> Message:
+def report_message(subject: str, lines: Sequence[str], pdf: Attachment, *, key: str) -> Message:
+    """The email that carries the daily report (BR-023). Email only: no Telegram blocks."""
+    lines = [*lines, "O detalhe está no PDF em anexo."]
+    return Message(
+        subject=subject,
+        text="\n".join(lines),
+        html="".join(f"<p>{escape(line)}</p>" for line in lines),
+        telegram_blocks=(),
+        idempotency_key=key,
+        keys=(),
+        attachments=(pdf,),
+    )
+
+
+def source_down_message(since: datetime, source: Source, service: str) -> Message:
+    heading = f"Alerta do {service}"
     when = since.strftime("%d/%m %H:%M UTC")
     label = SOURCE_LABELS[source]
     text = (
@@ -182,10 +173,10 @@ def source_down_message(since: datetime, source: Source) -> Message:
         f"Nenhuma vaga nova do {label} será avisada até ela voltar; veja os logs do worker."
     )
     return Message(
-        subject=f"Alerta: busca de vagas do {label} falhando",
-        text=f"*Alerta do linkedin-api*\n\n{text}",
-        html=f"<h2>Alerta do linkedin-api</h2><p>{escape(text)}</p>",
-        telegram_blocks=("<b>Alerta do linkedin-api</b>", _tg(text)),
-        idempotency_key=f"source-down-{source}-{int(since.timestamp())}",
+        subject=f"{heading}: busca de vagas do {label} falhando",
+        text=f"*{heading}*\n\n{text}",
+        html=f"<h2>{escape(heading)}</h2><p>{escape(text)}</p>",
+        telegram_blocks=(f"<b>{escape(heading, quote=False)}</b>", escape(text, quote=False)),
+        idempotency_key=f"source-down-{source}-{int(since.timestamp())}-{hashlib.sha256(service.encode()).hexdigest()[:8]}",
         keys=(),
     )

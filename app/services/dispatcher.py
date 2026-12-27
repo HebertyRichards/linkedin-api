@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from app.channels.base import Message, Notifier
 from app.config.settings import Channel
 from app.errors import ChannelRejectedError, ChannelUnavailableError
+from app.state.daily_stats import DailyStats
 
 logger = logging.getLogger(__name__)
 
@@ -12,9 +13,12 @@ class Dispatcher:
     """Tries each channel in order (primary first) until one accepts the message. The `copy` channel (email)
     also gets every message another channel delivered: it is the fixed record, not only the fallback."""
 
-    def __init__(self, channels: Sequence[Notifier], *, copy: Channel | None = None) -> None:
+    def __init__(
+        self, channels: Sequence[Notifier], *, copy: Channel | None = None, stats: DailyStats | None = None
+    ) -> None:
         self._channels = list(channels)
         self._copy = copy
+        self._stats = stats
 
     async def deliver(self, message: Message, *, copy: bool = True) -> Channel | None:
         """The channel that accepted the message, or None when every channel failed. copy=False skips the
@@ -29,8 +33,14 @@ class Dispatcher:
                 logger.info("Delivered by the fallback channel %s", channel.name)
             # A copy channel tried before this one already failed: no second attempt.
             later = (c for c in self._channels[index + 1 :] if copy and c.name == self._copy)
-            if (extra := next(later, None)) is not None and (failure := await self._send(extra, message)):
-                logger.warning("Copy not delivered, jobs=%s %s", ",".join(message.keys) or "-", failure)
+            accepted = [channel.name]
+            if (extra := next(later, None)) is not None:
+                if failure := await self._send(extra, message):
+                    logger.warning("Copy not delivered, jobs=%s %s", ",".join(message.keys) or "-", failure)
+                else:
+                    accepted.append(extra.name)
+            if self._stats is not None:
+                self._stats.delivered(message.sent_jobs, accepted)
             return channel.name
         logger.error("NOTIFY_FAILED jobs=%s %s", ",".join(message.keys) or "-", " ".join(failures))
         return None

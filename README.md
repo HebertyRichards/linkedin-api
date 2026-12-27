@@ -26,7 +26,8 @@ It does not apply for you and needs no database.
 - **httpx**: every HTTP call (job sources, AI, Resend, Evolution, Telegram), with timeouts and retries
 - **Pydantic** and **pydantic-settings**: the job and resume models, and the `.env` validated at boot
 - **PyYAML**: reads the resume
-- **fpdf2**: the tailored resume PDF
+- **fpdf2**: the tailored resume PDF and the daily report PDF
+- **Jinja2**: the look of the job alert and of the daily report (`app/templates/`)
 - **AI**: any OpenAI-compatible chat API with structured JSON output (Gemini with billing first and Groq as
   fallback, or Groq's free tier alone)
 - **Tooling**: pytest + pytest-asyncio, mypy (strict), ruff, gitleaks (pre-commit and CI), uv (lockfile)
@@ -82,7 +83,8 @@ every ~30 min (±20%), all sources at the same time (one asyncio task each; sear
   is not the one the resume YAML declares (`idioma`), the tailored resume is translated by the AI as the last
   step, and the code checks every item against its original (no new technology, number, language level or
   seniority). If the translation fails, the resume goes in the YAML's language and the message says so.
-- **If a job source fails for 1 hour in a row,** you get one "source failing" alert naming it (LinkedIn, Gupy,
+- **If a job source fails for 1 hour in a row,** you get one "source failing" alert naming it, at
+  `ADMIN_EMAIL_TO` when it is set (LinkedIn, Gupy,
   Remotar, Himalayas or Workable). It is not repeated until that source recovers. A failure is an error, a block, or a page the parser
   no longer recognizes (the markup or the embedded JSON changed, or a challenge page came back); a Gupy,
   Remotar, Himalayas or Workable answer where no job is recognized is a failure, not "0 jobs".
@@ -121,6 +123,7 @@ error names the missing variables and never prints their values.
 | `LLM_FALLBACK_API_KEY` | with the fallback | — | Key of that provider |
 | `LLM_FALLBACK_MODEL` | with the fallback | — | One model for both the score and the resume; it must support structured outputs (json_schema) |
 | `STATE_FILE` | no | memory only | Path of the seen-jobs file, e.g. `/data/seen.json` on a volume |
+| `ADMIN_EMAIL_TO` | no | — (no report) | Who runs the worker: gets the [daily report](#daily-report) and the "source failing" alerts. Needs `RESEND_API_KEY` |
 | `LOG_LEVEL` | no | `INFO` | |
 | `APP_ENV` | no | `development` | `production` switches the logs to JSON |
 | `LOG_JSON` | no | `false` | `true` switches the logs to JSON without changing `APP_ENV` |
@@ -176,6 +179,25 @@ message from `TELEGRAM_CHAT_ID` counts; any other chat is ignored. In a group, e
 `/resumo`. A command sent while the worker was down is dropped. Two instances reading the same bot (a deploy
 overlap) get a 409 for a moment; the worker waits 30 s and reads again. If the token leaks, send `/revoke` to
 @BotFather and set the new one.
+
+### Daily report
+
+Set `ADMIN_EMAIL_TO` and, at midnight (Brasília time, UTC-3), that address gets a PDF about the day that ended: the
+jobs sent (total, per source, per channel, and a list with title, company, source, score and its reason) and every
+kind of warning and error of the log, with how many times it happened, when it last did and one example. The "source
+failing" alerts go to it too, at once, and no longer to the channels of the jobs. Leave it empty: no report, and the
+alerts go by those channels.
+
+- It is a task inside the worker, not a Railway cron job, and it needs no database nor access to Railway's logs. See
+  [ADR 0014](docs/adr/0014-relatorio-diario-dentro-do-worker.md).
+- **Set `STATE_FILE` on a volume** (see [Deploying on Railway](#deploying-on-railway)). The counts are kept next to it,
+  in `daily-report.json`. Without it, a deploy restarts the count, and the PDF says since when it counted.
+- It goes through Resend even when the alerts go by Telegram or WhatsApp only: then set `RESEND_API_KEY` and leave
+  `EMAIL_TO` empty. Without a verified domain, Resend delivers only to the email of your Resend account.
+- One worker per person (one Railway service each): set it in each service. The subject and the PDF carry the service
+  name (`RAILWAY_SERVICE_NAME`, which Railway sets by itself).
+- Watching for someone else? The list shows the jobs they got and why each fits their resume: tell them first.
+- A day with nothing to tell is reported too, with zeros: no email means the worker or Resend is down.
 
 ## The resume
 
@@ -333,7 +355,8 @@ complete: a part repeated on Telegram is better than a job or a resume lost.
   and company, on purpose). Remotar's jobs reposted from Gupy are skipped. Himalayas job pages sit behind a
   Cloudflare check, so they open in a browser but not in scripts. Workable sorts by relevance, so only the last
   day's page 1 is read. More sources mean more AI scores per cycle on the AI quota.
-- **The state file keeps only job ids and dates.** No titles, companies or recruiters.
+- **The state file keeps only job ids and dates.** No titles, companies or recruiters. The daily report's file keeps
+  the title, company, score and reason of the jobs sent until the report goes out, and log lines, already masked.
 - **Secret scanning:** gitleaks runs in CI (`.github/workflows/ci.yml`) and as a pre-commit hook
   (`pip install pre-commit && pre-commit install`).
 - **No inbound HTTP**, so CORS, cookies and Bearer auth do not apply. If an endpoint is ever added,

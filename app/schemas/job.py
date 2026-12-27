@@ -137,6 +137,18 @@ class Assessment(BaseModel):
         return tuple(clip(item, MAX_GAP) for item in v if isinstance(item, str) and item.strip())[:MAX_GAPS]
 
 
+class SentJob(BaseModel):
+    """What the daily report lists about a job sent (BR-023)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    company: str
+    source: Source
+    score: int | None  # None: sent without one, which only a test does
+    reasons: str
+
+
 def clip(text: str, limit: int) -> str:
     """One line, cut at a word boundary with an ellipsis: the LLM does not always respect a length limit."""
     text = " ".join(text.split())

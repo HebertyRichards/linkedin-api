@@ -40,11 +40,13 @@ class EmailNotifier:
 
     name: Channel = "email"
 
-    def __init__(self, client: httpx.AsyncClient, settings: Settings, *, retry_base_delay: float = 1.0) -> None:
+    def __init__(
+        self, client: httpx.AsyncClient, settings: Settings, *, recipient: str = "", retry_base_delay: float = 1.0
+    ) -> None:
         self._client = client
         self._api_key = settings.resend_api_key
         self._sender = settings.email_from
-        self._recipient = settings.email_to
+        self._recipient = recipient or settings.email_to  # the daily report has its own
         self._retry_base_delay = retry_base_delay
         self._breaker = CircuitBreaker(failure_threshold=5, recovery_timeout=60.0, name="resend")
 

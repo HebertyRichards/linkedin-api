@@ -240,6 +240,7 @@ def make_watcher(
     assessor: FakeAssessor | None = None,
     tailor: FakeTailor | None = None,
     workplaces: WorkplaceFilter | None = None,
+    alerts: Dispatcher | None = None,
 ) -> Watcher:
     """Without an assessor every job scores 80: it goes out. Several sources: `None` and `sources=[...]`."""
     return Watcher(
@@ -255,4 +256,6 @@ def make_watcher(
         assessor=assessor or FakeAssessor({}, default=assessment(80)),
         tailor=tailor,
         workplaces=workplaces or WorkplaceFilter(),
+        alerts=alerts,
+        service="alert-surprise",
     )

@@ -25,7 +25,7 @@ JSON_HEADERS = {"User-Agent": "linkedin-api-job-alert/0.1", "Accept": "applicati
 
 
 class JobSource(Protocol):
-    """Where jobs come from. A new provider is a new class with this shape, added to the list in main.py.
+    """Where jobs come from. A new provider is a new class with this shape, added to `build_sources`.
     Every source is read on every cycle, all at the same time."""
 
     name: Source  # part of each search's baseline id, and the name in logs and in the source-down alert

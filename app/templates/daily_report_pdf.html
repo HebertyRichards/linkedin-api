@@ -1,0 +1,41 @@
+{# The PDF of the daily report (BR-023), drawn by fpdf2's write_html: only the tags and attributes it knows
+   (https://py-pdf.github.io/fpdf2/HTML.html). No time of generation here: the same day must give the same bytes.
+   The rows come ready from services/report_pdf.py. #}
+{% macro section(title) %}
+<h4 style="color:#285aa0"><b>{{ title|upper }}</b></h4>
+{% endmacro %}
+{# width: % of the page. columns: (title, % of the table). #}
+{% macro grid(width, columns, rows) %}
+<table width="{{ width }}%" align="left" cellpadding="0.4">
+<tr>{% for title, size in columns %}<th align="left" width="{{ size }}%">{{ title }}</th>{% endfor %}</tr>
+{% for row in rows %}
+<tr>{% for cell in row %}<td align="left">{{ cell }}</td>{% endfor %}</tr>
+{% endfor %}
+</table>
+{% endmacro %}
+<h1 style="color:#000000"><font size="18"><b>Relatório diário de vagas</b></font></h1>
+<p>{{ service }} | {{ day.strftime("%d/%m/%Y") }} | horário de Brasília</p>
+
+{{ section("Resumo do dia") }}
+<ul>{% for line in summary %}<li>{{ line }}</li>{% endfor %}</ul>
+
+{{ section("Vagas enviadas por canal") }}
+{{ grid(83, [("Canal", 27), ("Destino", 60), ("Vagas", 13)], channels) }}
+<p><font size="8"><i>O email também recebe cópia do que outro canal entregou.</i></font></p>
+
+{{ section("Vagas enviadas por fonte") }}
+{{ grid(33, [("Fonte", 67), ("Vagas", 33)], sources) }}
+
+{{ section("Lista das vagas enviadas") }}
+{% if jobs %}
+{{ grid(100, [("Vaga", 29), ("Empresa", 18), ("Plataforma", 13), ("Nota", 7), ("Por que essa nota", 33)], jobs) }}
+{% else %}
+<p>Nenhuma vaga enviada.</p>
+{% endif %}
+
+{{ section("Erros e avisos") }}
+{% if failures %}
+{{ grid(100, [("Tipo", 8), ("Onde", 20), ("Vezes", 8), ("Última", 9), ("Exemplo (log)", 55)], failures) }}
+{% else %}
+<p>Nenhuma falha registrada.</p>
+{% endif %}

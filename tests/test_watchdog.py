@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from app.main import stall_after
+from app.services.watcher import stall_after
 from app.utils.watchdog import Watchdog
 from tests.helpers import FakeNotifier, FakeSource, make_watcher
 

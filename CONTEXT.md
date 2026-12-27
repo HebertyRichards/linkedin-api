@@ -155,7 +155,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   diz, então as notas valem para ela. A conferência mantém o BR-007 sem depender só do prompt.
 - **Enforced in:** `Assessment.language` em `app/schemas/job.py`; `ResumeTailor.tailor`, `ResumeTailor._translated`,
   `translation_items` e `unfaithful` em `app/services/tailor.py`; `LABELS`, `labels_for` e `unprintable_fields` em
-  `app/services/resume_pdf.py`; `_profile` em `app/main.py`; `UNTRANSLATED` em `app/services/messages.py`
+  `app/services/resume_pdf.py`; `load_profile` em `app/services/profile.py`; `UNTRANSLATED` em `app/services/messages.py`
   (ADR 0011).
 - **Exceptions:** um verbo mais forte ou um sentido mudado na tradução não é pego pelo código, só pelo prompt; vaga
   sem idioma lido não é traduzida.
@@ -264,9 +264,37 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** uma fonte que falha por 1 hora seguida gera **um** aviso com o nome dela, e não repete até ela voltar. Cada
   fonte tem o próprio relógio. Página 200 sem vaga reconhecida conta como falha; busca sem resultado é "0 vagas".
+  Com `ADMIN_EMAIL_TO`, o aviso vai só para esse email; se ele falhar, o próximo ciclo tenta de novo, e nunca pelos canais
+  das vagas. Vazia, vai pelos canais das vagas. O título leva o nome do serviço.
 - **Why:** um bloqueio não pode passar em silêncio, mas o 429 do IP do Railway costuma sumir em 15-30 minutos.
-- **Enforced in:** `SOURCE_DOWN_ALERT_AFTER` e `Watcher._track_source_health` em `app/services/watcher.py`.
-- **Exceptions:** none
+  O aviso é técnico: interessa a quem opera o robô, e não a quem recebe as vagas.
+- **Enforced in:** `SOURCE_DOWN_ALERT_AFTER` e `Watcher._track_source_health` em `app/services/watcher.py`;
+  `run` em `app/main.py`.
+- **Exceptions:** um restart zera o relógio, e o aviso de uma fonte ainda fora pode chegar de novo.
+
+### Relatório diário
+
+### BR-023: Relatório do dia em PDF, só com `ADMIN_EMAIL_TO`
+
+- **Rule:** com `ADMIN_EMAIL_TO` preenchida, o worker manda para esse email, à meia-noite de Brasília, um PDF do dia que
+  acabou: vagas enviadas (total, por fonte e por canal), a lista delas (título, empresa, fonte, nota do currículo base e
+  o motivo, da maior nota para a menor, sem currículo) e falhas (cada tipo de erro e aviso do log, com quantas vezes,
+  a última hora e um exemplo). Vazia, nada disso existe: nem contagem, nem arquivo, nem envio.
+  - vaga conta quando um canal a aceitou; a cópia por email conta no canal, e não no total;
+  - dia sem vaga nem falha também gera relatório, com zeros;
+  - envio que falha é repetido a cada hora, por até 7 dias; um relatório perdido nunca segura o aviso de vaga;
+  - título, empresa e motivo ficam guardados só até o relatório do dia sair;
+  - com `STATE_FILE`, a contagem fica em `daily-report.json`, na mesma pasta, e passa por deploy e queda; um dia que
+    terminou com o worker desligado sai no boot. Sem `STATE_FILE`, ela recomeça a cada deploy, e o PDF diz desde que
+    hora contou.
+- **Why:** quem opera o robô para outras pessoas precisa saber se ele entregou e o que falhou sem abrir os logs. O zero
+  também informa: a falta do email é o sinal de que o worker ou o Resend está fora.
+- **Enforced in:** `DailyStats` e `FailureCounter` em `app/state/daily_stats.py`; `DailyReport` em
+  `app/services/daily_report.py`; `render_report` em `app/services/report_pdf.py`, com o layout em
+  `app/templates/daily_report_pdf.html`; `Dispatcher.deliver` em
+  `app/services/dispatcher.py` (ADR 0014).
+- **Exceptions:** a resposta ao `/vagas` e o aviso de fonte caída não contam como vaga enviada. Uma queda brusca perde
+  até 1 minuto de contagem.
 
 ## Limites de chamadas
 
@@ -307,7 +335,14 @@ _Avoid_: rodada (é a parte de um resumo)
 
 **Resumo**:
 A leitura das vagas dos últimos 7 dias no boot e a cada 6 horas (ou pelo `/resumo`), em rodadas de 10.
-_Avoid_: digest (no texto em português), relatório
+_Avoid_: digest (no texto em português), relatório (é o PDF do dia)
+
+**Relatório diário**:
+O PDF com as vagas enviadas e as falhas de um dia, mandado à meia-noite para `ADMIN_EMAIL_TO`.
+_Avoid_: resumo
+
+**Falha**:
+Uma linha de aviso ou erro no log do worker; o relatório diário junta as do mesmo tipo.
 
 **Baseline**:
 A primeira leitura de uma busca, que marca tudo como visto sem enviar.

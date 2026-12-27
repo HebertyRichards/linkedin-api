@@ -165,6 +165,30 @@ async def test_source_down_alert_goes_out_once() -> None:
     assert "12:00 UTC" in email.sent[0].text
 
 
+async def test_with_an_admin_the_source_down_alert_goes_only_there_and_waits_for_it() -> None:
+    """BR-020: who gets the jobs does not get the technical alert, not even when the admin's email is down."""
+    telegram = FakeNotifier("telegram")
+    admin = FakeNotifier("email", fail_with=ChannelUnavailableError("down"))
+    clock = Clock()
+    source = FakeSource([SourceUnavailableError("blocked (429)", blocked=True)])
+    watcher = make_watcher(source, [telegram], clock=clock, alerts=Dispatcher([admin]))
+
+    await watcher.cycle()
+    clock.advance(minutes=60)
+    await watcher.cycle()
+    assert admin.sent == telegram.sent == []
+
+    admin.fail_with = None
+    for _ in range(3):
+        clock.advance(minutes=30)
+        await watcher.cycle()
+
+    assert [message.subject for message in admin.sent] == [
+        "Alerta do alert-surprise: busca de vagas do LinkedIn falhando"
+    ]
+    assert telegram.sent == []
+
+
 async def test_state_file_survives_a_restart(tmp_path: Path) -> None:
     path = tmp_path / "data" / "seen.json"
     email = FakeNotifier("email")
@@ -692,7 +716,7 @@ async def test_one_source_down_alerts_once_naming_it_and_recovers(caplog: pytest
         clock.advance(minutes=5)
 
     [alert] = email.sent
-    assert alert.keys == () and alert.subject == "Alerta: busca de vagas do LinkedIn falhando"
+    assert alert.keys == () and alert.subject == "Alerta do alert-surprise: busca de vagas do LinkedIn falhando"
     assert "Gupy" not in alert.text
     assert "Job source linkedin recovered" in caplog.text
     assert "Job source gupy recovered" not in caplog.text
