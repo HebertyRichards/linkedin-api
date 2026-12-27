@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 4. Estado em memória, com `STATE_FILE` opcional
 
 ## Context

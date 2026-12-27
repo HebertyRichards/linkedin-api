@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 9. Sem porta de entrada; watchdog no lugar de `/health`
 
 ## Context

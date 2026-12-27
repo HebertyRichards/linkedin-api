@@ -1,223 +1,227 @@
 # linkedin-api
 
-A small worker that watches job searches on **LinkedIn**, **Gupy**, **Remotar**, **Himalayas** and **Workable**
-and alerts you, by **email (Resend)**,
-**WhatsApp (Evolution API)** or **Telegram (Bot API)**, when a new job that fits your resume shows up, Easy
-Apply or not. Each job line ends with its source (LinkedIn, Gupy, Remotar, Himalayas or Workable), where you
-apply. One configured channel
-must accept each alert; the others are the fallback.
+Um worker pequeno que acompanha buscas de vagas no **LinkedIn**, na **Gupy**, no **Remotar**, no **Himalayas** e no
+**Workable** e avisa por **email (Resend)**, **WhatsApp (Evolution API)** ou **Telegram (Bot API)** quando aparece uma
+vaga nova que combina com o seu currículo, com candidatura simplificada ou não. Cada vaga do aviso termina com a fonte
+dela, que é onde você se candidata. Pelo menos um canal configurado precisa aceitar cada aviso; os outros são a reserva.
 
-It does not apply for you and needs no database.
+Ele não se candidata por você e não precisa de banco de dados.
 
-> **Read this first.** LinkedIn has no official API for this (see [ADR 0002](docs/adr/0002-busca-publica-do-linkedin-sem-login.md)).
-> The worker reads LinkedIn's public, logged-out job search. LinkedIn's User Agreement (§8.2) forbids
-> automated access, so the risk of blocking is yours. The worker keeps it low on purpose: one request per
-> search per cycle, no login, no cookies, and it backs off when LinkedIn answers 429. Never point it at a
-> logged-in session.
+> **Leia isto antes.** O LinkedIn não tem API oficial para isso (veja o
+> [ADR 0002](docs/adr/0002-busca-publica-do-linkedin-sem-login.md)). O worker lê a busca pública de vagas, sem login.
+> O contrato de uso do LinkedIn (§8.2) proíbe acesso automatizado, então o risco de bloqueio é seu. O worker mantém
+> esse risco baixo de propósito: poucas requisições por ciclo, sem login, sem cookies, e ele recua quando o LinkedIn
+> responde 429. Nunca use com uma sessão logada.
 >
-> The other sources are read the same way, with no key, no login and no cookies: Gupy's public search page
-> (`portal.gupy.io`, the JSON embedded in it), Remotar's and Workable's site JSON (undocumented) and Himalayas'
-> public API (documented). Any of them can change without notice, and the terms risk is the same kind. Every
-> source is read once per cycle (`POLL_INTERVAL_SECONDS`, 30 min by default), all of them at the same time.
+> As outras fontes são lidas do mesmo jeito, sem chave, sem login e sem cookies: a página pública de busca da Gupy
+> (`portal.gupy.io`, pelo JSON embutido nela), o JSON dos sites do Remotar e do Workable (não documentado) e a API
+> pública do Himalayas (documentada). Qualquer uma pode mudar sem aviso, e o risco com os termos de uso é do mesmo tipo.
+> Cada fonte é lida uma vez por ciclo (`POLL_INTERVAL_SECONDS`, 30 min por padrão), todas ao mesmo tempo.
 
-## Tech stack
+## Tecnologias
 
-- **Python 3.13+**, `asyncio` (every source is one task in the same loop)
-- **httpx**: every HTTP call (job sources, AI, Resend, Evolution, Telegram), with timeouts and retries
-- **Pydantic** and **pydantic-settings**: the job and resume models, and the `.env` validated at boot
-- **PyYAML**: reads the resume
-- **fpdf2**: the tailored resume PDF and the daily report PDF
-- **Jinja2**: the look of the job alert and of the daily report (`app/templates/`)
-- **AI**: any OpenAI-compatible chat API with structured JSON output (Gemini with billing first and Groq as
-  fallback, or Groq's free tier alone)
-- **Tooling**: pytest + pytest-asyncio, mypy (strict), ruff, gitleaks (pre-commit and CI), uv (lockfile)
-- **Run**: Docker image (non-root), deployed on Railway by GitHub Actions; or any machine with Python
+- **Python 3.13+**, `asyncio` (cada fonte é uma tarefa no mesmo loop)
+- **httpx**: todas as chamadas HTTP (fontes, IA, Resend, Evolution, Telegram), com timeout e novas tentativas
+- **Pydantic** e **pydantic-settings**: os modelos de vaga e de currículo, e o `.env` validado no boot
+- **PyYAML**: lê o currículo
+- **fpdf2**: o PDF do currículo ajustado e o do relatório diário
+- **Jinja2**: o visual do aviso de vaga e do relatório diário (`app/templates/`)
+- **IA**: qualquer API de chat compatível com a da OpenAI que devolva JSON estruturado (Gemini com faturamento como
+  principal e Groq como reserva, ou só o plano grátis do Groq)
+- **Ferramentas**: pytest + pytest-asyncio, mypy (strict), ruff, gitleaks (pre-commit e CI), uv (lockfile)
+- **Execução**: imagem Docker (usuário sem root), publicada no Railway; ou qualquer máquina com Python
 
-## How it works
+## Como funciona
 
 ```
-at boot (before the first cycle) and every 6 hours: digest
-  for each search, on every source: jobs of the last 7 days (LinkedIn: f_TPR=r604800, up to 3 pages)
-  score the jobs not seen yet 10 at a time until a round has one scored 50 or more (at most 5 rounds,
-  50 scores); send that round's 50+ in one message; none after 5 rounds: no message
-  /resumo on Telegram runs the same digest now, without moving the 6-hour clock
-  /vagas on Telegram lists 20 jobs of any date with their scores, whatever the score; marks nothing but closed jobs
+no boot (antes do primeiro ciclo) e a cada 6 horas: resumo
+  para cada busca, em todas as fontes: vagas dos últimos 7 dias (LinkedIn: f_TPR=r604800, até 3 páginas)
+  dá nota às vagas ainda não vistas, de 10 em 10, até uma rodada ter alguma com 50 ou mais (no máximo
+  5 rodadas, 50 notas); manda as 50+ daquela rodada numa mensagem; nenhuma em 5 rodadas: nenhuma mensagem
+  /resumo no Telegram roda esse mesmo resumo na hora, sem mexer no relógio de 6 horas
+  /vagas no Telegram lista 20 vagas de qualquer data, com qualquer nota; só marca como vista a encerrada
 
-every ~30 min (±20%), all sources at the same time (one asyncio task each; searches inside a source in turn)
-  LinkedIn: for each search (max 3), jobs posted in the last hour (f_TPR=r3600), up to 3 pages
-  Gupy, Remotar, Himalayas, Workable: each OR alternative of each search is one request (page 1, 2 s apart),
-    jobs published in the last hour; quotes are dropped
-  titles with a NOT term are dropped; new = job keys (source:id) not seen before
-  first read of a search on a source = baseline: what is already posted is marked as seen, nothing is sent
-  score each new job: 50 or more -> send    below 50, on-site or closed -> marked as seen, never sent
-  send: primary channel -> fallback channel
-  accepted -> remember the ids    both failed -> keep them pending, the next cycle tries again
+a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada; dentro da fonte, uma busca por vez)
+  LinkedIn: para cada busca (máximo 3), vagas publicadas na última hora (f_TPR=r3600), até 3 páginas
+  Gupy, Remotar, Himalayas, Workable: cada alternativa do OR é uma requisição (página 1, com 2 s de
+    intervalo), vagas publicadas na última hora; as aspas são retiradas
+  título com um termo do NOT é descartado; nova = chave da vaga (fonte:id) ainda não vista
+  primeira leitura de uma busca numa fonte = baseline: o que já está publicado é marcado como visto, sem aviso
+  dá nota a cada vaga nova: 50 ou mais -> envia
+    abaixo de 50, fora do modelo de trabalho escolhido ou encerrada -> marcada como vista, nunca enviada
+  envio: canal principal -> canal reserva
+  aceito -> guarda os ids    todos falharam -> ficam pendentes, e o próximo ciclo tenta de novo
 ```
 
-- **One alert per job.** When more than 3 new jobs arrive in one cycle, they go together, up to 10 per
-  message. Batching saves the free Resend quota (100 emails a day) and keeps WhatsApp from looking like
-  bulk sending.
-- **Links are rebuilt from the job id** (`https://www.linkedin.com/jobs/view/<id>/`), never copied from the
-  page. A Gupy link is `https://<company>.gupy.io/job/<token>`: the token is built from the id, and only the
-  company's career subdomain comes from the page, accepted as a single DNS label under `gupy.io`. Remotar,
-  Himalayas and Workable links are built the same way from an id whose shape is checked
-  (`remotar.com.br/job/<n>`, `himalayas.app/companies/<company>/jobs/<slug>`, `jobs.workable.com/view/<code>`).
-- **"Delivered" means the provider accepted the message** (a 2xx from Resend, Evolution or Telegram). If the primary
-  times out after sending and the fallback also succeeds, you get the alert twice. That is the
-  at-least-once trade-off.
-- **Only a job scored 50 or more goes out, on every channel.** Each new job gets a score (0-100) against
-  your resume, with the reason and what is missing, and the best scores go first. The AI (Gemini or Groq, see
-  [ADR 0012](docs/adr/0012-gemini-pago-como-principal-e-groq-como-reserva.md)) reads the job page and the resume without the contact block. Below 50, on-site and closed jobs are
-  marked as seen and never sent. When the AI or the job page is down, the job is not sent and not marked: a
-  later cycle or digest scores it (a job page that fails 3 times without a block is given up).
-- **Every job sent gets a resume tailored to it,** attached to the email as a
-  PDF, with a preview in the card (summary, top highlights, projects). The AI only picks and orders what
-  the resume YAML already has and rewrites the summary; the code checks every pick and drops a summary
-  that names a technology or a seniority level the resume does not have. Telegram gets the PDF right after
-  the text; WhatsApp gets the text only. A Gupy job gets a text file to paste into Gupy's fields instead of the PDF.
-- **A LinkedIn job that applies on Gupy gets that text too,** plus the Gupy link and place. LinkedIn hides the
-  destination behind the login, so a job scored 50+ with an external application is looked up on Gupy's public search
-  by title and company (one request). Not found, or Gupy down: it goes with the PDF, as before. See
+- **Um aviso por vaga.** Quando chegam mais de 3 vagas novas num ciclo, elas vão juntas, até 10 por mensagem. Isso
+  poupa a cota grátis do Resend (100 emails por dia) e evita que o WhatsApp pareça envio em massa.
+- **Os links são montados a partir do id da vaga** (`https://www.linkedin.com/jobs/view/<id>/`), nunca copiados da
+  página. O link da Gupy é `https://<empresa>.gupy.io/job/<token>`: o token sai do id, e só o subdomínio da empresa vem
+  da página, aceito apenas como um rótulo de DNS único dentro de `gupy.io`. Os do Remotar, do Himalayas e do Workable
+  são montados do mesmo jeito, com um id de formato conferido (`remotar.com.br/job/<n>`,
+  `himalayas.app/companies/<empresa>/jobs/<slug>`, `jobs.workable.com/view/<codigo>`).
+- **"Entregue" quer dizer que o provedor aceitou a mensagem** (um 2xx do Resend, da Evolution ou do Telegram). Se o
+  canal principal der timeout depois de enviar e a reserva também funcionar, o aviso chega duas vezes. É o custo de
+  garantir "pelo menos uma vez".
+- **Só sai vaga com nota 50 ou mais, em qualquer canal.** Cada vaga nova recebe uma nota (0 a 100) contra o seu
+  currículo, com o motivo e o que falta, e as melhores vêm primeiro. A IA (Gemini ou Groq, veja o
+  [ADR 0012](docs/adr/0012-gemini-pago-como-principal-e-groq-como-reserva.md)) lê a página da vaga e o currículo sem o
+  bloco de contato. Vaga abaixo de 50, encerrada ou fora do modelo de trabalho escolhido é marcada como vista e nunca
+  sai. Com a IA ou a página da vaga fora do ar, a vaga não sai nem é marcada: um próximo ciclo ou resumo dá a nota (uma
+  página que falha 3 vezes sem ser bloqueio é deixada de lado).
+- **Você escolhe o modelo de trabalho.** Por padrão saem vagas remotas de qualquer lugar e híbridas em qualquer lugar do
+  Brasil, e nenhuma presencial. As variáveis `WORKPLACE_*` mudam isso por estado.
+- **Toda vaga enviada leva um currículo ajustado a ela,** em PDF anexado ao email, com uma prévia no aviso (resumo,
+  principais destaques, projetos). A IA só escolhe e ordena o que o YAML do currículo já tem e reescreve o resumo; o
+  código confere cada escolha e descarta um resumo que cite tecnologia ou senioridade que o currículo não tem. O
+  Telegram recebe o PDF logo depois do texto; o WhatsApp recebe só o texto. Vaga da Gupy recebe, no lugar do PDF, um
+  arquivo de texto para colar nos campos da Gupy.
+- **Vaga do LinkedIn com candidatura na Gupy também recebe esse texto,** mais o link e o local da Gupy. O LinkedIn
+  esconde o destino atrás do login; por isso, uma vaga com nota 50+ e candidatura externa é procurada na busca pública
+  da Gupy por título e empresa (uma requisição). Se não achar, ou se a Gupy estiver fora, ela vai com o PDF. Veja o
   [ADR 0013](docs/adr/0013-vaga-do-linkedin-procurada-na-gupy.md).
-- **A job in another language gets the resume in that language.** The score reads the job's language; when it
-  is not the one the resume YAML declares (`idioma`), the tailored resume is translated by the AI as the last
-  step, and the code checks every item against its original (no new technology, number, language level or
-  seniority). If the translation fails, the resume goes in the YAML's language and the message says so.
-- **If a job source fails for 1 hour in a row,** you get one "source failing" alert naming it, at
-  `ADMIN_EMAIL_TO` when it is set (LinkedIn, Gupy,
-  Remotar, Himalayas or Workable). It is not repeated until that source recovers. A failure is an error, a block, or a page the parser
-  no longer recognizes (the markup or the embedded JSON changed, or a challenge page came back); a Gupy,
-  Remotar, Himalayas or Workable answer where no job is recognized is a failure, not "0 jobs".
-- **A cycle logs one line** (`Cycle done: 2 of 2 search(es) answered, 1 new job(s)`) only when it found new jobs
-  or a search failed; a quiet cycle logs at `DEBUG`. The `Digest done` line every 6 hours shows the worker is
-  alive. A block (429) stops that source's read at the first search, with one warning. Logs go to stdout.
+- **Vaga em outro idioma recebe o currículo nesse idioma.** A nota lê o idioma da vaga; quando não é o declarado no YAML
+  (`idioma`), a IA traduz o currículo ajustado na última etapa, e o código confere cada item com o original (nada de
+  tecnologia, número, nível de idioma ou senioridade nova). Se a tradução falhar, o currículo vai no idioma do YAML, e a
+  mensagem avisa.
+- **Se uma fonte falhar por 1 hora seguida,** você recebe um único aviso com o nome dela, no `ADMIN_EMAIL_TO` se ele
+  estiver preenchido, ou nos canais das vagas. Ele não se repete até a fonte voltar. Falha é um erro, um bloqueio ou uma
+  página que o worker não reconhece mais (o HTML ou o JSON mudou, ou veio uma página de desafio). Uma resposta da Gupy,
+  do Remotar, do Himalayas ou do Workable em que nenhuma vaga é reconhecida é falha, e não "0 vagas".
+- **Um ciclo escreve uma linha no log** (`Cycle done: 2 of 2 search(es) answered, 1 new job(s)`) só quando achou vaga
+  nova ou uma busca falhou; um ciclo sem novidade sai em `DEBUG`. A linha `Digest done`, a cada 6 horas, mostra que o
+  worker está vivo. Um bloqueio (429) para a leitura daquela fonte na primeira busca, com um aviso só. Os logs vão para
+  o stdout.
 
-## Environment variables
+## Variáveis de ambiente
 
-You need **one complete channel**. Both are recommended, because without a second channel there is no
-fallback, only a retry on the next cycle. A half-configured channel stops the worker at startup. The
-error names the missing variables and never prints their values.
+Você precisa de **um canal completo**. O recomendado é ter pelo menos dois: com um só não há reserva, apenas uma nova
+tentativa no próximo ciclo. Um canal preenchido pela metade para o worker no boot. O erro diz quais variáveis faltam e
+nunca mostra os valores.
 
-| Variable | Required | Default | What it is |
+| Variável | Obrigatória | Padrão | O que é |
 |---|---|---|---|
-| `JOB_KEYWORDS` | yes | — | Up to 3 searches, comma separated: `python, typescript`, in LinkedIn's syntax (`(a OR b) NOT senior`). Try each term in LinkedIn's search first: a term LinkedIn does not recognize is dropped, and the search returns jobs from any field. The other sources get the same value: each OR alternative is its own request, quotes are dropped, and NOT terms are applied to the title by the worker |
-| `JOB_LOCATION` | yes | — | **English** name as LinkedIn spells it: `Brazil`, `São Paulo`. `Brasil` is ignored by LinkedIn and returns US jobs. Gupy keeps only the jobs whose city, state or country it names (Gupy has jobs abroad too). Remotar, Himalayas and Workable ignore it: they are fixed on Brazil |
-| `RESEND_API_KEY` | email | — | Resend API key |
-| `EMAIL_TO` | email | — | Who gets the email |
-| `EMAIL_FROM` | no | `onboarding@resend.dev` | Sender: `alerts@your-domain.com` or `Alerts <alerts@your-domain.com>` |
-| `EVOLUTION_API_URL` | WhatsApp | — | Evolution base URL, `https://` (plain `http` only for `localhost` or `*.railway.internal`) |
-| `EVOLUTION_API_KEY` | WhatsApp | — | The **instance** token |
-| `EVOLUTION_INSTANCE` | WhatsApp | — | Instance name |
-| `WHATSAPP_TO` | WhatsApp | — | Your number with country and area code (`5511999999999`) or a group id (`...@g.us`) |
-| `TELEGRAM_BOT_TOKEN` | Telegram | — | Bot token from @BotFather (secret) |
-| `TELEGRAM_CHAT_ID` | Telegram | — | Numeric id of your chat with the bot (a group id is negative) |
-| `NOTIFY_PRIMARY` | no | `whatsapp` | Channel tried first (`email`, `whatsapp` or `telegram`); then email, WhatsApp, Telegram. Email, when set, always gets a copy of the job alerts |
-| `POLL_INTERVAL_SECONDS` | no | `1800` | Seconds between cycles, minimum 60 |
-| `LLM_API_KEY` | yes | — | Job scoring: only jobs scored 50 or more go out. Gemini key from a project with billing, or a free Groq key |
-| `RESUME_FILE` | yes (or `RESUME_YAML`) | — | Path of the resume YAML (git-ignored). Local runs |
-| `RESUME_YAML` | yes (or `RESUME_FILE`) | — | The resume YAML itself, pasted as a multi-line variable. Railway |
-| `LLM_API_URL` | no | `https://api.groq.com/openai/v1` | Any OpenAI-compatible API; Gemini: `https://generativelanguage.googleapis.com/v1beta/openai` |
-| `LLM_MODEL` | no | `openai/gpt-oss-20b` | Model used for the score |
-| `LLM_TAILOR_MODEL` | no | `openai/gpt-oss-120b` | Model that tailors the resume (score 50 or more) |
-| `LLM_FALLBACK_API_URL` | no (all three or none) | — | Second OpenAI-compatible provider, asked when the first gives no answer (e.g. Groq, `https://api.groq.com/openai/v1`) |
-| `LLM_FALLBACK_API_KEY` | with the fallback | — | Key of that provider |
-| `LLM_FALLBACK_MODEL` | with the fallback | — | One model for both the score and the resume; it must support structured outputs (json_schema) |
-| `STATE_FILE` | no | memory only | Path of the seen-jobs file, e.g. `/data/seen.json` on a volume |
-| `ADMIN_EMAIL_TO` | no | — (no report) | Who runs the worker: gets the [daily report](#daily-report) and the "source failing" alerts. Needs `RESEND_API_KEY` |
-| `LOG_LEVEL` | no | `INFO` | |
-| `APP_ENV` | no | `development` | `production` switches the logs to JSON |
-| `LOG_JSON` | no | `false` | `true` switches the logs to JSON without changing `APP_ENV` |
+| `JOB_KEYWORDS` | sim | — | Até 3 buscas, separadas por vírgula: `python, typescript`, na sintaxe do LinkedIn (`(a OR b) NOT senior`). Teste cada termo antes na busca do LinkedIn: um termo que ele não reconhece é ignorado, e a busca devolve vaga de qualquer área. As outras fontes recebem o mesmo valor: cada alternativa do OR é uma requisição, as aspas são retiradas, e o worker aplica os termos do NOT no título |
+| `JOB_LOCATION` | sim | — | Nome em **inglês**, como o LinkedIn escreve: `Brazil`, `São Paulo`. `Brasil` é ignorado pelo LinkedIn e devolve vagas dos EUA. Na Gupy ficam só as vagas cuja cidade, estado ou país é o informado (ela tem vagas fora do Brasil também). Remotar, Himalayas e Workable ignoram este valor: são fixos no Brasil |
+| `WORKPLACE_REMOTE` | não | `true` | `true` aceita vaga remota, de qualquer lugar |
+| `WORKPLACE_HYBRID_IN` | não | `BR` | Onde aceitar vaga híbrida: siglas dos estados separadas por vírgula (`SP,RJ`), `BR` para qualquer lugar do Brasil ou vazio para nunca |
+| `WORKPLACE_ONSITE_IN` | não | vazio (nunca) | O mesmo para vaga presencial. Vaga híbrida ou presencial cujo estado não dá para ler é descartada; vaga em que a IA não achou o modelo de trabalho passa. Pelo menos um dos três modelos precisa ser aceito, senão o boot para |
+| `RESEND_API_KEY` | email | — | Chave de API do Resend |
+| `EMAIL_TO` | email | — | Quem recebe o email |
+| `EMAIL_FROM` | não | `onboarding@resend.dev` | Remetente: `alerts@your-domain.com` ou `Alerts <alerts@your-domain.com>` |
+| `EVOLUTION_API_URL` | WhatsApp | — | URL base da Evolution, com `https://` (`http` só para `localhost` ou `*.railway.internal`) |
+| `EVOLUTION_API_KEY` | WhatsApp | — | O token da **instância** |
+| `EVOLUTION_INSTANCE` | WhatsApp | — | Nome da instância |
+| `WHATSAPP_TO` | WhatsApp | — | Seu número com código do país e DDD (`5511999999999`) ou o id de um grupo (`...@g.us`) |
+| `TELEGRAM_BOT_TOKEN` | Telegram | — | Token do robô, dado pelo @BotFather (secreto) |
+| `TELEGRAM_CHAT_ID` | Telegram | — | Id numérico da sua conversa com o robô (o de um grupo é negativo) |
+| `NOTIFY_PRIMARY` | não | `whatsapp` | Canal tentado primeiro (`email`, `whatsapp` ou `telegram`); depois vêm email, WhatsApp e Telegram. O email, se configurado, recebe sempre uma cópia dos avisos de vaga |
+| `POLL_INTERVAL_SECONDS` | não | `1800` | Segundos entre os ciclos, no mínimo 60 |
+| `LLM_API_KEY` | sim | — | Nota das vagas: só sai vaga com 50 ou mais. Chave do Gemini, de um projeto com faturamento, ou uma chave grátis do Groq |
+| `RESUME_FILE` | sim (ou `RESUME_YAML`) | — | Caminho do YAML do currículo (fora do Git). Para rodar local |
+| `RESUME_YAML` | sim (ou `RESUME_FILE`) | — | O próprio YAML do currículo, colado como variável de várias linhas. Para o Railway |
+| `LLM_API_URL` | não | `https://api.groq.com/openai/v1` | Qualquer API compatível com a da OpenAI; Gemini: `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `LLM_MODEL` | não | `openai/gpt-oss-20b` | Modelo que dá a nota |
+| `LLM_TAILOR_MODEL` | não | `openai/gpt-oss-120b` | Modelo que ajusta o currículo (nota 50 ou mais) |
+| `LLM_FALLBACK_API_URL` | não (as três ou nenhuma) | — | Segundo provedor compatível com a OpenAI, usado quando o primeiro não responde (por exemplo o Groq, `https://api.groq.com/openai/v1`) |
+| `LLM_FALLBACK_API_KEY` | com a reserva | — | Chave desse provedor |
+| `LLM_FALLBACK_MODEL` | com a reserva | — | Um modelo só para a nota e o currículo; precisa aceitar saída estruturada (json_schema) |
+| `STATE_FILE` | não | só em memória | Caminho do arquivo de vagas vistas, por exemplo `/data/seen.json` num volume |
+| `ADMIN_EMAIL_TO` | não | — (sem relatório) | Quem opera o worker: recebe o [relatório diário](#relatório-diário) e os avisos de fonte fora do ar. Precisa de `RESEND_API_KEY` |
+| `LOG_LEVEL` | não | `INFO` | Nível do log |
+| `APP_ENV` | não | `development` | `production` muda os logs para JSON |
+| `LOG_JSON` | não | `false` | `true` muda os logs para JSON sem mexer no `APP_ENV` |
 
-### How to get each value
+### Como conseguir cada valor
 
 **Resend**
-1. Create an account at [resend.com](https://resend.com).
-2. Go to **API Keys → Create API Key**, choose "Sending access", and set the result as `RESEND_API_KEY`.
-3. Set `EMAIL_TO`. Without a verified domain, Resend only sends from `onboarding@resend.dev`, and only to
-   **the email of your Resend account**, so `EMAIL_TO` must be that address. Any other address fails at the
-   first send, not at boot: the log shows `status 403: You can only send testing emails to ...` and the alert
-   goes to the next channel. Fix it with step 4, or set `EMAIL_TO` to the account's email.
-4. To send to any address, add a domain under **Domains**, create the DNS records Resend shows, and set
-   `EMAIL_FROM` to an address on that domain.
+1. Crie uma conta em [resend.com](https://resend.com).
+2. Vá em **API Keys → Create API Key**, escolha "Sending access" e coloque o resultado em `RESEND_API_KEY`.
+3. Preencha `EMAIL_TO`. Sem um domínio verificado, o Resend só envia de `onboarding@resend.dev` e só para
+   **o email da sua conta no Resend**, então `EMAIL_TO` precisa ser esse endereço. Qualquer outro falha no primeiro
+   envio, e não no boot: o log mostra `status 403: You can only send testing emails to ...` e o aviso vai para o próximo
+   canal. Resolva com o passo 4 ou coloque em `EMAIL_TO` o email da conta.
+4. Para enviar a qualquer endereço, adicione um domínio em **Domains**, crie os registros DNS que o Resend mostra e
+   coloque em `EMAIL_FROM` um endereço desse domínio.
 
 **Evolution (WhatsApp)**
-1. Reuse the Evolution server you already run, and set its public URL as `EVOLUTION_API_URL`.
-2. Create a **new instance** with a **dedicated number**, not a business or personal number you depend
-   on. Messages that the bot starts break WhatsApp's terms, and a Baileys number can be banned.
+1. Use o servidor da Evolution que você já tem e coloque a URL pública dele em `EVOLUTION_API_URL`.
+2. Crie uma **instância nova** com um **número dedicado**, e não um número pessoal ou de trabalho do qual você dependa.
+   Mensagem iniciada por robô viola os termos do WhatsApp, e um número ligado pelo Baileys pode ser banido.
    ```bash
    curl -X POST "$EVOLUTION_API_URL/instance/create" \
      -H "apikey: $EVOLUTION_GLOBAL_KEY" -H "Content-Type: application/json" \
      -d '{"instanceName": "job-alerts", "integration": "WHATSAPP-BAILEYS", "qrcode": true}'
    ```
-3. Scan the QR code from `GET /instance/connect/job-alerts` with the dedicated phone.
-4. Set the instance token as `EVOLUTION_API_KEY`, not the global key. The token is shown for the instance
-   in the Evolution Manager.
-5. From your own phone, send the bot a message once, so the chat exists on both sides.
-6. To alert a group instead, add the bot number to the group and read the group id with
+3. Com o celular do número dedicado, leia o QR code de `GET /instance/connect/job-alerts`.
+4. Coloque em `EVOLUTION_API_KEY` o token da instância, e não a chave global. O token aparece na instância, no
+   Evolution Manager.
+5. Do seu celular, mande uma mensagem para o robô uma vez, para a conversa existir dos dois lados.
+6. Para avisar um grupo, adicione o número do robô ao grupo e leia o id com
    `GET /group/fetchAllGroups/job-alerts?getParticipants=false`.
 
-The worker sends only to `WHATSAPP_TO`. It never reads contacts and never answers messages.
+O worker envia só para `WHATSAPP_TO`. Ele nunca lê contatos nem responde mensagens.
 
-**Telegram** (free, official API; you read the alerts in the Telegram app on your phone)
-1. In Telegram, open **@BotFather**, send `/newbot`, pick a name, and set the token it gives as
+**Telegram** (grátis, API oficial; os avisos chegam no aplicativo do Telegram no celular)
+1. No Telegram, abra o **@BotFather**, mande `/newbot`, escolha um nome e coloque o token que ele der em
    `TELEGRAM_BOT_TOKEN`.
-2. Open your new bot and send `/start`: a bot can only write to someone who wrote to it first.
-3. Find your chat id once: open `https://api.telegram.org/bot<token>/getUpdates` in any browser (the phone's
-   works) and copy `message.chat.id` into `TELEGRAM_CHAT_ID`. Only a number is accepted, not a `@name`.
-4. Optional: `NOTIFY_PRIMARY=telegram` to try it first.
+2. Abra o seu robô novo e mande `/start`: um robô só pode escrever para quem escreveu para ele antes.
+3. Descubra o id da conversa uma vez: abra `https://api.telegram.org/bot<token>/getUpdates` em qualquer navegador (o do
+   celular serve) e copie `message.chat.id` para `TELEGRAM_CHAT_ID`. Só um número é aceito, não um `@nome`.
+4. Opcional: `NOTIFY_PRIMARY=telegram` para ele ser o primeiro.
 
-Commands, typed in the bot's chat:
-- `/resumo`: runs the digest now. The jobs arrive through the usual channels; the bot answers with how many
-  went out. Once per 30 min (each run spends up to 50 LLM scores), and the 6-hour digest keeps its time.
-- `/vagas`: lists 20 jobs of any date (seen or not), each with its score, best first, whatever the score. Only
-  a view: no resume is tailored and only a closed job (left out) is marked as seen, so a job from 50 up still
-  comes in the digest, which builds its resume. Up to 20 LLM scores (a job scored before in this run costs none); once per 30 min.
-- `/status` (or `/start`): when the last cycle ran and when the next automatic digest comes.
+Comandos, digitados na conversa com o robô:
+- `/resumo`: roda o resumo na hora. As vagas chegam pelos canais de sempre, e o robô responde quantas saíram. Uma vez a
+  cada 30 min (cada execução gasta até 50 notas da IA), e o resumo de 6 em 6 horas mantém o horário.
+- `/vagas`: lista 20 vagas de qualquer data (vistas ou não), cada uma com a nota, da maior para a menor, com qualquer
+  nota e modelo de trabalho. É só uma consulta: nenhum currículo é ajustado e só a vaga encerrada (que fica de fora) é
+  marcada como vista; uma vaga com 50 ou mais ainda pode sair no resumo, com o currículo. Gasta até 20 notas da IA (vaga
+  que já recebeu nota desde o boot não gasta); uma vez a cada 30 min.
+- `/status` (ou `/start`): quando rodou o último ciclo e quando vem o próximo resumo automático.
 
-The worker reads the bot's messages by long polling (`getUpdates`), so there is no webhook and no port. Only a
-message from `TELEGRAM_CHAT_ID` counts; any other chat is ignored. In a group, every member can send
-`/resumo`. A command sent while the worker was down is dropped. Two instances reading the same bot (a deploy
-overlap) get a 409 for a moment; the worker waits 30 s and reads again. If the token leaks, send `/revoke` to
-@BotFather and set the new one.
+O worker lê as mensagens do robô por long polling (`getUpdates`), então não há webhook nem porta. Só conta a mensagem
+vinda de `TELEGRAM_CHAT_ID`; qualquer outra conversa é ignorada. Num grupo, todo membro pode mandar comandos. Um comando
+enviado com o worker desligado é descartado. Duas instâncias lendo o mesmo robô (durante um deploy) recebem um 409 por
+um momento; o worker espera 30 s e lê de novo. Se o token vazar, mande `/revoke` ao @BotFather e configure o novo.
 
-### Daily report
+### Relatório diário
 
-Set `ADMIN_EMAIL_TO` and, at midnight (Brasília time, UTC-3), that address gets a PDF about the day that ended: the
-jobs sent (total, per source, per channel, and a list with title, company, source, score and its reason) and every
-kind of warning and error of the log, with how many times it happened, when it last did and one example. The "source
-failing" alerts go to it too, at once, and no longer to the channels of the jobs. Leave it empty: no report, and the
-alerts go by those channels.
+Preencha `ADMIN_EMAIL_TO` e, à meia-noite (horário de Brasília, UTC-3), esse endereço recebe um PDF do dia que acabou:
+as vagas enviadas (total, por fonte, por canal e uma lista com título, empresa, fonte, nota e motivo) e cada tipo de
+aviso e erro do log, com quantas vezes aconteceu, a última hora e um exemplo. Os avisos de fonte fora do ar também
+passam a ir para ele, na hora, e não mais para os canais das vagas. Vazia: não há relatório, e esses avisos vão pelos
+canais das vagas.
 
-- It is a task inside the worker, not a Railway cron job, and it needs no database nor access to Railway's logs. See
-  [ADR 0014](docs/adr/0014-relatorio-diario-dentro-do-worker.md).
-- **Set `STATE_FILE` on a volume** (see [Deploying on Railway](#deploying-on-railway)). The counts are kept next to it,
-  in `daily-report.json`. Without it, a deploy restarts the count, and the PDF says since when it counted.
-- It goes through Resend even when the alerts go by Telegram or WhatsApp only: then set `RESEND_API_KEY` and leave
-  `EMAIL_TO` empty. Without a verified domain, Resend delivers only to the email of your Resend account.
-- One worker per person (one Railway service each): set it in each service. The subject and the PDF carry the service
-  name (`RAILWAY_SERVICE_NAME`, which Railway sets by itself).
-- Watching for someone else? The list shows the jobs they got and why each fits their resume: tell them first.
-- A day with nothing to tell is reported too, with zeros: no email means the worker or Resend is down.
+- É uma tarefa dentro do worker, e não um cron do Railway; não precisa de banco nem de acesso aos logs do Railway. Veja
+  o [ADR 0014](docs/adr/0014-relatorio-diario-dentro-do-worker.md).
+- **Coloque o `STATE_FILE` num volume** (veja [Publicar no Railway](#publicar-no-railway)). A contagem fica ao lado dele,
+  em `daily-report.json`. Sem isso, um deploy recomeça a contagem, e o PDF diz desde que hora contou.
+- Ele vai pelo Resend mesmo quando os avisos vão só por Telegram ou WhatsApp: nesse caso, preencha `RESEND_API_KEY` e
+  deixe `EMAIL_TO` vazia. Sem um domínio verificado, o Resend só entrega no email da sua conta.
+- Um worker por pessoa (um serviço do Railway para cada): preencha em cada serviço. O assunto e o PDF levam o nome do
+  serviço (`RAILWAY_SERVICE_NAME`, que o Railway preenche sozinho).
+- Opera o robô para outra pessoa? A lista mostra as vagas que ela recebeu e por que cada uma combina com o currículo
+  dela: avise antes.
+- Um dia sem nada para contar também gera relatório, com zeros: se o email não chegou, o worker ou o Resend está fora.
 
-## The resume
+## O currículo
 
-Every score and every tailored PDF comes from one YAML resume. Start from
-[`curriculo.example.yaml`](curriculo.example.yaml), made-up data with every field. The `contato` block is
-printed on the PDF only and never sent to the AI. `idioma` declares the language the YAML is written in
-(ISO 639-1: `pt`, `en`, `es`...); a language without built-in PDF labels (pt, en, es, fr, de, it) needs a
-`rotulos` block. The PDF font prints Latin-1 only: a resume with a character outside it stops the boot. A
-broken resume stops the boot with the name of the field, never its content.
+Toda nota e todo PDF ajustado saem de um currículo em YAML. Comece pelo
+[`curriculo.example.yaml`](curriculo.example.yaml), com dados inventados e todos os campos. O bloco `contato` só é
+impresso no PDF e nunca vai para a IA. `idioma` declara em que língua o YAML está escrito (ISO 639-1: `pt`, `en`,
+`es`...); uma língua sem rótulos prontos para o PDF (há pt, en, es, fr, de, it) precisa do bloco `rotulos`. A fonte do
+PDF só imprime Latin-1: um currículo com caractere fora disso para o boot. Um currículo com erro para o boot com o nome
+do campo, nunca com o conteúdo.
 
-There are three ways to hand it to the worker. Use exactly one: setting `RESUME_FILE` and `RESUME_YAML`
-together stops the boot.
+Há três jeitos de entregar o currículo ao worker. Use só um: `RESUME_FILE` e `RESUME_YAML` juntas param o boot.
 
-| Way | What to set | Best for |
+| Jeito | O que preencher | Melhor para |
 |---|---|---|
-| **File** | `RESUME_FILE=curriculo.yaml`, the file next to `.env` (`curriculo*.yaml` is git-ignored) | Running with Python on your machine |
-| **Variable** | `RESUME_YAML` holding the whole YAML, multi-line | Railway or any host with no file of yours: Variables → New Variable, paste the file. To update it, edit the variable and redeploy |
-| **File mounted in Docker** | the file mounted read-only, plus `RESUME_FILE` pointing at it | Running the Docker image locally. The image never contains a resume (`.dockerignore`) |
+| **Arquivo** | `RESUME_FILE=curriculo.yaml`, com o arquivo ao lado do `.env` (`curriculo*.yaml` fica fora do Git) | Rodar com Python na sua máquina |
+| **Variável** | `RESUME_YAML` com o YAML inteiro, em várias linhas | Railway ou qualquer servidor sem um arquivo seu: Variables → New Variable e cole o arquivo. Para atualizar, edite a variável e publique de novo |
+| **Arquivo montado no Docker** | o arquivo montado só para leitura, mais `RESUME_FILE` apontando para ele | Rodar a imagem Docker local. A imagem nunca contém um currículo (`.dockerignore`) |
 
-Docker, from the repo folder:
+Docker, na pasta do repositório:
 
 ```bash
 docker build -t linkedin-api .
@@ -225,150 +229,149 @@ docker run --env-file .env -e RESUME_FILE=/app/curriculo.yaml \
   -v "$PWD/curriculo.yaml:/app/curriculo.yaml:ro" linkedin-api
 ```
 
-`docker run --env-file` does not read multi-line values, so with Docker use the file, not `RESUME_YAML`.
-Locally the file is also simpler than `RESUME_YAML` in `.env`, because the YAML's own quotes would need
-escaping there.
+`docker run --env-file` não lê valores de várias linhas; com Docker, use o arquivo, e não `RESUME_YAML`. Rodando local
+o arquivo também é mais simples que `RESUME_YAML` no `.env`, porque as aspas do YAML teriam que ser escapadas.
 
-## Running locally
+## Rodar local
 
-Railway is optional: the worker runs on any machine with **Python 3.13 or newer** (`python --version`),
-for as long as the machine stays on. Every channel works locally: email and Telegram only call their
-APIs, and WhatsApp needs an Evolution server you run (Docker on `http://localhost` is accepted).
+O Railway é opcional: o worker roda em qualquer máquina com **Python 3.13 ou mais novo** (`python --version`), enquanto
+ela estiver ligada. Todos os canais funcionam local: email e Telegram só chamam as APIs deles, e o WhatsApp precisa de
+um servidor da Evolution seu (Docker em `http://localhost` é aceito).
 
-The minimum `.env`: `JOB_KEYWORDS`, `JOB_LOCATION`, `LLM_API_KEY`, `RESUME_FILE` and **one** complete
-channel. Telegram is the quickest to set up (free, no domain). Add `STATE_FILE=seen.json` (git-ignored)
-so a restart does not forget the jobs already seen.
+O `.env` mínimo: `JOB_KEYWORDS`, `JOB_LOCATION`, `LLM_API_KEY`, `RESUME_FILE` e **um** canal completo. O Telegram é o
+mais rápido de configurar (grátis, sem domínio). Coloque também `STATE_FILE=seen.json` (fora do Git) para um reinício
+não esquecer as vagas já vistas.
 
-1. Create your resume from the example, with your own data (other ways: [The resume](#the-resume)):
+1. Crie o seu currículo a partir do exemplo, com os seus dados (outros jeitos: [O currículo](#o-currículo)):
 
    ```bash
    cp curriculo.example.yaml curriculo.yaml
-   cp .env.example .env    # fill in the values, with RESUME_FILE=curriculo.yaml
+   cp .env.example .env    # preencha os valores, com RESUME_FILE=curriculo.yaml
    ```
 
-   On Windows PowerShell use `copy` instead of `cp`.
+   No PowerShell do Windows, use `copy` no lugar de `cp`.
 
-2. Install and run. You need [uv](https://docs.astral.sh/uv/getting-started/installation/) (Windows:
-   `winget install astral-sh.uv`). It creates `.venv` with exactly the versions in `uv.lock`.
+2. Instale e rode. Você precisa do [uv](https://docs.astral.sh/uv/getting-started/installation/) (Windows:
+   `winget install astral-sh.uv`). Ele cria a `.venv` com exatamente as versões do `uv.lock`.
 
-   **Linux / macOS** (`make` is usually already there):
+   **Linux / macOS** (o `make` costuma já vir instalado):
 
    ```bash
-   make install    # .venv + dependencies
+   make install    # .venv + dependências
    make run
    ```
 
-   **Windows with make.** Install GNU Make once (`winget install ezwinports.make` or
-   `choco install make`), open a new terminal, then the same `make install` and `make run`.
+   **Windows com make.** Instale o GNU Make uma vez (`winget install ezwinports.make` ou `choco install make`), abra um
+   terminal novo e use os mesmos `make install` e `make run`.
 
-   **Windows without make** (PowerShell):
+   **Windows sem make** (PowerShell):
 
    ```powershell
    uv sync --locked
    uv run python -m app.main
    ```
 
-   The other targets run the same way: `uv run pytest -q` for `make test` (see the [Makefile](Makefile) for each
-   one). If uv came from pip and the command is not found, use `python -m uv` in its place.
+   Os outros comandos funcionam do mesmo jeito: `uv run pytest -q` no lugar de `make test` (veja cada um no
+   [Makefile](Makefile)). Se o uv foi instalado pelo pip e o comando não é encontrado, use `python -m uv`.
 
-The first cycle takes the baseline, and alerts start with the next job that gets posted and scores 50 or
-more. The first digest runs 6 hours after the boot: every deploy restarts that clock. Stop with Ctrl+C.
+O resumo roda logo no boot, com as vagas dos últimos 7 dias, e depois a cada 6 horas; cada deploy ou reinício roda o
+resumo de novo e recomeça esse relógio. O primeiro ciclo só faz a baseline: a partir dele, cada vaga nova com nota 50 ou
+mais gera um aviso. Para parar, Ctrl+C.
 
-## Deploying on Railway
+## Publicar no Railway
 
-1. **New → GitHub Repo**, pick this repo. Railway builds the `Dockerfile`. No port and no healthcheck are
-   needed: it is a worker.
-2. In **Variables**, set the variables above and `APP_ENV=production`.
-3. **Recommended:** keep the seen-jobs list across deploys. Without it, every deploy starts a new
-   baseline, and jobs posted during the deploy are never alerted.
-   - Right-click the service → **Attach Volume**, mount path `/data`.
-   - Set `STATE_FILE=/data/seen.json`.
-   - Set `RAILWAY_RUN_UID=0`: the image runs as a non-root user, and that is Railway's documented
-     setting for writing to a volume.
-   - A service with a volume runs a single replica and has a short pause on redeploy. That is fine
-     here.
-4. Pick how a new version goes live (below).
+1. **New → GitHub Repo** e escolha este repositório. O Railway constrói o `Dockerfile`. Não precisa de porta nem de
+   healthcheck: é um worker.
+2. Em **Variables**, preencha as variáveis acima e `APP_ENV=production`.
+3. **Recomendado:** guarde as vagas vistas entre um deploy e outro. Sem isso, cada deploy começa uma baseline nova, e o
+   resumo do boot pode mandar de novo uma vaga dos últimos 7 dias que você já recebeu.
+   - Clique com o botão direito no serviço → **Attach Volume**, com o caminho `/data`.
+   - Preencha `STATE_FILE=/data/seen.json`.
+   - Preencha `RAILWAY_RUN_UID=0`: a imagem roda com um usuário sem root, e essa é a configuração documentada pelo
+     Railway para gravar num volume.
+   - Um serviço com volume roda uma réplica só e tem uma pausa curta no deploy. Aqui isso não atrapalha.
+4. Escolha como uma versão nova entra no ar (abaixo).
 
-### Auto-deploy or deploy by tag
+### Deploy automático ou por tag
 
-- **Auto-deploy (simplest).** Keep the repo connected in Railway: every push to `main` builds and goes
-  live. The CI runs on GitHub at the same time, but Railway does not wait for it, so a broken commit can
-  still go live.
-- **Deploy by tag (recommended).** Nothing goes live on a push. Pushing a `v*` tag runs
-  [`deploy.yml`](.github/workflows/deploy.yml), which deploys only when:
-  1. the full CI passes on the tagged commit (lint, types, tests and the gitleaks secret scan), and
-  2. the tag points to a commit already on `main`.
+- **Automático (mais simples).** Deixe o repositório conectado no Railway: cada push na `main` é construído e entra no
+  ar. O CI roda no GitHub ao mesmo tempo, mas o Railway não espera por ele, então um commit quebrado ainda pode entrar
+  no ar.
+- **Por tag (recomendado).** Nada entra no ar com um push. Enviar uma tag `v*` roda o
+  [`deploy.yml`](.github/workflows/deploy.yml), que só publica quando:
+  1. o CI inteiro passa no commit da tag (lint, tipos, testes e a busca de segredos do gitleaks), e
+  2. a tag aponta para um commit que já está na `main`.
 
-  Setup, once:
-  1. In Railway, create a **Project Token** for the production environment (Project Settings → Tokens).
-  2. In GitHub (Settings → Secrets and variables → Actions), add the secret `RAILWAY_TOKEN` with that
-     token and the variable `RAILWAY_SERVICE` with the service name.
-  3. In Railway, disconnect the repo from the service (Service → Settings → Source), or every push to
-     `main` still deploys on its own.
+  Configuração, uma vez só:
+  1. No Railway, crie um **Project Token** para o ambiente de produção (Project Settings → Tokens).
+  2. No GitHub (Settings → Secrets and variables → Actions), crie o segredo `RAILWAY_TOKEN` com esse token e a variável
+     `RAILWAY_SERVICE` com o nome do serviço.
+  3. No Railway, desconecte o repositório do serviço (Service → Settings → Source); senão, cada push na `main` continua
+     publicando sozinho.
 
-  Each release:
+  A cada versão:
 
   ```bash
   git tag v0.2.0
   git push origin v0.2.0
   ```
 
-  A failed check stops the workflow before the deploy, and the version running keeps running. To roll
-  back, redeploy the previous build in Railway → Deployments, or open the older tag's run in GitHub →
-  Actions and click **Re-run all jobs**.
+  Uma verificação que falha para o workflow antes do deploy, e a versão que está no ar continua rodando. Para voltar
+  atrás, publique de novo o build anterior em Railway → Deployments, ou abra a execução da tag antiga em GitHub →
+  Actions e clique em **Re-run all jobs**.
 
-## Failure handling
+## Quando algo falha
 
-| Dependency | Circuit breaker | Retries |
+| Dependência | Circuit breaker | Novas tentativas |
 |---|---|---|
-| LinkedIn search | Opens after 3 failures, or at once on 429/999. Waits 5 min, doubling up to 60 min, and honors `Retry-After` | None inside a cycle; the next cycle is the retry |
-| Gupy, Remotar, Himalayas, Workable search | Same as LinkedIn, opening at once on 403/429; one breaker each | None; the next cycle is the retry |
-| Resend | Opens after 5 failures, for 60 s | 3 attempts on network errors, 429 and 5xx. The `Idempotency-Key` makes a repeat safe |
-| Evolution | Opens after 5 failures, for 30 s | 3 attempts, only when the request never left (connection error) or on 5xx. A read timeout is never retried, because the message may have gone |
-| Telegram | Opens after 5 failures, for 30 s | Same as Evolution, plus a 429 whose `retry_after` is up to 30 s. A longer wait hands the alert to the next channel |
+| Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 429/999. Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
+| Busca da Gupy, do Remotar, do Himalayas e do Workable | Igual ao do LinkedIn, abrindo na hora com 403/429; um breaker para cada | Nenhuma; o próximo ciclo é a nova tentativa |
+| Resend | Abre depois de 5 falhas, por 60 s | 3 tentativas em erro de rede, 429 e 5xx. A `Idempotency-Key` deixa repetir sem risco de duplicar |
+| Evolution | Abre depois de 5 falhas, por 30 s | 3 tentativas, só quando a requisição não chegou a sair (erro de conexão) ou em 5xx. Timeout de leitura nunca é repetido, porque a mensagem pode ter ido |
+| Telegram | Abre depois de 5 falhas, por 30 s | Igual à Evolution, mais o 429 com `retry_after` de até 30 s. Espera maior passa o aviso para o próximo canal |
 
-Before sending, the worker checks `GET /instance/connectionState/<instance>`. When the phone is not
-connected, it goes straight to email. WhatsApp also has its own cap of 6 messages an hour; over that,
-email takes over.
+Antes de enviar pelo WhatsApp, o worker confere `GET /instance/connectionState/<instance>`. Com o celular desconectado,
+o aviso vai direto para o próximo canal. O WhatsApp também tem um limite próprio de 6 mensagens por hora; acima disso, o
+próximo canal assume.
 
-Telegram sends a long digest in several messages (4096 characters each, never cutting a job), then each
-tailored resume. If any part fails, the whole alert counts as failed and the next channel sends it
-complete: a part repeated on Telegram is better than a job or a resume lost.
+O Telegram manda um resumo longo em várias mensagens (4096 caracteres cada, sem cortar uma vaga no meio) e depois cada
+currículo ajustado. Se qualquer parte falhar, o aviso inteiro conta como falha, e o próximo canal o envia completo: uma
+parte repetida no Telegram é melhor que uma vaga ou um currículo perdido.
 
-## Security
+## Segurança
 
-- **No one can call this project:** it opens no port and has no route. Every call goes out (the job sources,
-  Groq, Resend, Evolution, Telegram), so the real entry points are the API keys in Railway Variables. See [ADR 0009](docs/adr/0009-sem-porta-de-entrada-e-watchdog-no-lugar-de-health.md).
-- **Health:** a watchdog thread exits with code 1 when the loop stops for 2 h (30 min poll), and Railway's
-  On Failure restart policy brings it back. No `/health` endpoint: Railway checks it only at deploy time.
-
-- **Secrets come only from the environment.** `.env` is git-ignored, and `.env.example` holds names only.
-- **Keys travel only in headers**, never in URLs, except the Telegram token, which the Bot API takes in
-  the URL. The httpx logger is set to WARNING, so request URLs are not logged, and errors that echo the
-  token have it masked (`<bot-token>`).
-- **Logs never contain headers or bodies.** Email addresses and phone numbers are masked
-  (`m***@example.com`, `5511*****9999`).
-- **Job data is untrusted.** Each job is validated by a schema with bounded lengths, the text is
-  HTML-escaped in emails, and links are rebuilt from the id (Gupy: plus the validated career subdomain).
-- **Known limits of the extra sources:** the same job posted on two sources arrives twice (no dedupe by title
-  and company, on purpose). Remotar's jobs reposted from Gupy are skipped. Himalayas job pages sit behind a
-  Cloudflare check, so they open in a browser but not in scripts. Workable sorts by relevance, so only the last
-  day's page 1 is read. More sources mean more AI scores per cycle on the AI quota.
-- **The state file keeps only job ids and dates.** No titles, companies or recruiters. The daily report's file keeps
-  the title, company, score and reason of the jobs sent until the report goes out, and log lines, already masked.
-- **Secret scanning:** gitleaks runs in CI (`.github/workflows/ci.yml`) and as a pre-commit hook
+- **Ninguém consegue chamar este projeto:** ele não abre porta nem tem rota. Toda chamada sai dele (fontes de vagas, IA,
+  Resend, Evolution, Telegram), então o que precisa de proteção são as chaves de API nas Variables do Railway. Veja o
+  [ADR 0009](docs/adr/0009-sem-porta-de-entrada-e-watchdog-no-lugar-de-health.md).
+- **Saúde:** uma thread de watchdog encerra o processo com código 1 quando o loop para por 2 h (com ciclo de 30 min), e
+  a política de reinício On Failure do Railway o traz de volta. Não há `/health`: o Railway só o consulta no deploy.
+- **Segredos vêm só do ambiente.** O `.env` fica fora do Git, e o `.env.example` não tem nenhum valor secreto.
+- **As chaves vão só em headers**, nunca em URL, menos o token do Telegram, que a Bot API recebe na URL. O log do httpx
+  fica em WARNING, então as URLs das requisições não são registradas, e um erro que repita o token sai com ele escondido
+  (`<bot-token>`).
+- **Os logs nunca têm headers nem corpo de requisição.** Emails e telefones saem mascarados (`m***@example.com`,
+  `5511*****9999`).
+- **Dado de vaga não é confiável.** Cada vaga passa por um schema com tamanhos limitados, o texto é escapado no HTML do
+  email, e os links são montados a partir do id (na Gupy, mais o subdomínio da empresa, validado).
+- **Limites conhecidos das outras fontes:** a mesma vaga publicada em duas fontes chega duas vezes (de propósito, não há
+  deduplicação por título e empresa). As vagas do Remotar republicadas da Gupy são puladas. As páginas do Himalayas
+  ficam atrás de uma verificação do Cloudflare: abrem no navegador, mas não em scripts. O Workable ordena por
+  relevância, então só a página 1 do último dia é lida. Mais fontes gastam mais notas por ciclo na cota da IA.
+- **O arquivo de estado guarda só ids de vagas e datas.** Nada de título, empresa ou recrutador. O arquivo do relatório
+  diário guarda título, empresa, nota e motivo das vagas enviadas até o relatório sair, e linhas de log já mascaradas.
+- **Busca de segredos:** o gitleaks roda no CI (`.github/workflows/ci.yml`) e como hook de pre-commit
   (`pip install pre-commit && pre-commit install`).
-- **No inbound HTTP**, so CORS, cookies and Bearer auth do not apply. If an endpoint is ever added,
-  [ADR 0009](docs/adr/0009-sem-porta-de-entrada-e-watchdog-no-lugar-de-health.md) lists the pattern to copy for each.
+- **Sem HTTP de entrada**, então CORS, cookies e autenticação Bearer não se aplicam. Se um dia houver um endpoint, o
+  [ADR 0009](docs/adr/0009-sem-porta-de-entrada-e-watchdog-no-lugar-de-health.md) lista o padrão a seguir em cada caso.
 
-## Commands
+## Comandos
 
-| Command | What it does |
+| Comando | O que faz |
 |---|---|
-| `make install` | Create `.venv` and install exactly what `uv.lock` holds |
-| `make run` | Run the worker |
-| `make check` | ruff + mypy (strict) + pytest |
-| `make format` | ruff format |
-| `make audit` | Known vulnerabilities in the locked packages |
-| `make lock` | Update `uv.lock` after editing `pyproject.toml` |
-| `make upgrade` | Bring every package to its newest accepted version |
+| `make install` | Cria a `.venv` e instala exatamente o que está no `uv.lock` |
+| `make run` | Roda o worker |
+| `make check` | ruff (lint e formatação) + mypy (strict) + pytest |
+| `make format` | Formata o código com o ruff |
+| `make audit` | Procura vulnerabilidades conhecidas nos pacotes do lock |
+| `make lock` | Atualiza o `uv.lock` depois de editar o `pyproject.toml` |
+| `make upgrade` | Leva cada pacote à versão mais nova aceita |

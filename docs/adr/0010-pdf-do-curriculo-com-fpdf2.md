@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 10. PDF do currículo com fpdf2
 
 ## Context

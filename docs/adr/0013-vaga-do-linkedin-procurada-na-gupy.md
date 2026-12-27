@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 13. Vaga do LinkedIn é procurada na Gupy para escolher o anexo
 
 ## Context

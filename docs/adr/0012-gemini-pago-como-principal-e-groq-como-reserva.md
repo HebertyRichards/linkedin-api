@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 12. Gemini pago como principal e Groq como reserva
 
 Substitui a [ADR 0005](0005-nota-por-ia-em-api-compativel-com-openai.md). O que ela decidiu e continua valendo

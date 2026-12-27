@@ -1,8 +1,3 @@
----
-status: accepted
-type: business-rule
----
-
 # 11. Currículo traduzido pela IA quando a vaga está em outro idioma
 
 ## Context

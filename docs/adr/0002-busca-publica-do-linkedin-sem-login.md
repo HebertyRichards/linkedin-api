@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 2. Busca pública do LinkedIn, sem login
 
 ## Context

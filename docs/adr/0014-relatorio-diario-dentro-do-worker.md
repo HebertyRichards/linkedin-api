@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 14. Relatório diário dentro do worker, sem banco nem cron do Railway
 
 ## Context

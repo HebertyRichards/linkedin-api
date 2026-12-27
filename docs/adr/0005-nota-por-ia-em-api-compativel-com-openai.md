@@ -1,9 +1,6 @@
----
-status: superseded by ADR-0012
-type: software
----
-
 # 5. Nota por IA, em API compatível com OpenAI
+
+Substituído pelo [ADR 0012](0012-gemini-pago-como-principal-e-groq-como-reserva.md).
 
 ## Context
 

@@ -1,8 +1,3 @@
----
-status: accepted
-type: business-rule
----
-
 # 8. A Gupy recebe o texto dos campos, não o PDF
 
 ## Context

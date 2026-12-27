@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 7. Várias fontes públicas, sem filtro Easy Apply
 
 ## Context

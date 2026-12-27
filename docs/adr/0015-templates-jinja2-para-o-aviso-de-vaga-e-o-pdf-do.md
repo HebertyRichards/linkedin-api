@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 15. Templates Jinja2 para o aviso de vaga e o PDF do relatório
 
 ## Context

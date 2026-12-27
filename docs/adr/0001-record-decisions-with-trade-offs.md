@@ -1,8 +1,3 @@
----
-status: accepted
-type: process
----
-
 # 1. Registrar decisões com os seus custos
 
 ## Context
@@ -20,7 +15,8 @@ Uma decisão ganha um registro em `docs/adr/NNNN-slug.md` só quando as três co
 
 Regra de negócio vai para o [CONTEXT.md](../../CONTEXT.md); o que o projeto faz e não faz, para o
 [SCOPE.md](../../SCOPE.md). Preferência de estilo, biblioteca fácil de trocar e o que o linter cobra não viram
-registro. Registro aceito não é editado: um novo o substitui, e o antigo recebe `status: superseded by ADR-NNNN`.
+registro. Registro aceito não é editado: um novo o substitui, e o antigo ganha,
+abaixo do título, uma linha com o link do novo.
 
 ## Alternatives
 

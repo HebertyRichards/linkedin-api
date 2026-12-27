@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 3. Python com asyncio, num processo só
 
 ## Context

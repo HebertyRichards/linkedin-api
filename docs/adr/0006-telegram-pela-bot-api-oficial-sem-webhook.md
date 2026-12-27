@@ -1,8 +1,3 @@
----
-status: accepted
-type: software
----
-
 # 6. Telegram pela Bot API oficial, sem webhook
 
 ## Context
