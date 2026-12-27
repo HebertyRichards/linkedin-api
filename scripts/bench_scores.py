@@ -6,7 +6,7 @@ gaps most jobs ask for.
 Reads .env like the worker (LLM key, searches, location) and uses its first search on LinkedIn and Gupy.
 Spends quota: 1 LLM call per job, 3 per job scored MIN_SCORE or more (4 when translated). Nothing is sent and
 nothing is marked.
-Run from the repo root: venv/Scripts/python.exe -m scripts.bench_scores [jobs per source, default 5]
+Run from the repo root: uv run python -m scripts.bench_scores [jobs per source, default 5]
 """
 
 import asyncio

@@ -248,29 +248,28 @@ so a restart does not forget the jobs already seen.
 
    On Windows PowerShell use `copy` instead of `cp`.
 
-2. Install and run.
+2. Install and run. You need [uv](https://docs.astral.sh/uv/getting-started/installation/) (Windows:
+   `winget install astral-sh.uv`). It creates `.venv` with exactly the versions in `uv.lock`.
 
    **Linux / macOS** (`make` is usually already there):
 
    ```bash
-   make install    # venv + dependencies
+   make install    # .venv + dependencies
    make run
    ```
 
    **Windows with make.** Install GNU Make once (`winget install ezwinports.make` or
-   `choco install make`), open a new terminal, then the same `make install` and `make run`. The Makefile
-   picks `venv/Scripts/python.exe` on Windows by itself.
+   `choco install make`), open a new terminal, then the same `make install` and `make run`.
 
    **Windows without make** (PowerShell):
 
    ```powershell
-   python -m venv venv
-   venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-   venv\Scripts\python.exe -m app.main
+   uv sync --locked
+   uv run python -m app.main
    ```
 
-   The other targets run the same way: `venv\Scripts\python.exe -m pytest -q` for `make test`
-   (see the [Makefile](Makefile) for each one).
+   The other targets run the same way: `uv run pytest -q` for `make test` (see the [Makefile](Makefile) for each
+   one). If uv came from pip and the command is not found, use `python -m uv` in its place.
 
 The first cycle takes the baseline, and alerts start with the next job that gets posted and scores 50 or
 more. The first digest runs 6 hours after the boot: every deploy restarts that clock. Stop with Ctrl+C.
@@ -366,8 +365,10 @@ complete: a part repeated on Telegram is better than a job or a resume lost.
 
 | Command | What it does |
 |---|---|
-| `make install` | Create the venv and install dependencies |
+| `make install` | Create `.venv` and install exactly what `uv.lock` holds |
 | `make run` | Run the worker |
 | `make check` | ruff + mypy (strict) + pytest |
 | `make format` | ruff format |
-| `make lock` | Regenerate `requirements.txt` from `requirements.in` |
+| `make audit` | Known vulnerabilities in the locked packages |
+| `make lock` | Update `uv.lock` after editing `pyproject.toml` |
+| `make upgrade` | Bring every package to its newest accepted version |

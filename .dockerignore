@@ -23,8 +23,6 @@ daily-report.json
 .DS_Store
 
 *.md
-requirements.in
-requirements-dev.txt
 Makefile
 Dockerfile
 .dockerignore

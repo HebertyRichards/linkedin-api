@@ -93,4 +93,4 @@ the real result.
 - Comments in English, short, only where the code does not explain itself.
 - User-facing message text (`services/messages.py`, `templates/`) is in Portuguese.
 - Never read or commit `.env`. Use `.env.example` as the reference.
-- Dependencies: edit `requirements.in`, then `make lock`.
+- Dependencies: edit `pyproject.toml`, then `make lock`, and commit `uv.lock` with it. Never edit the lock by hand.

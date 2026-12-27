@@ -1,13 +1,18 @@
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+
 FROM python:3.13.18-slim AS builder
 
 WORKDIR /app
 
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_COMPILE_BYTECODE=1
 
-# No compiler needed: every dependency ships a manylinux wheel for cp313.
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Exactly what uv.lock holds, hashes checked; it fails when the lock is behind pyproject.toml. No compiler
+# needed: every dependency ships a manylinux wheel for cp313, and --no-build refuses to run a package's build.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-build --no-cache
 
 FROM python:3.13.18-slim AS runner
 

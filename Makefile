@@ -1,52 +1,47 @@
-# Requires GNU Make (Windows: "winget install ezwinports.make" or "choco install make").
-ifeq ($(OS),Windows_NT)
-    VENV_PY := venv/Scripts/python.exe
-    SYS_PY  := python
-else
-    VENV_PY := venv/bin/python
-    SYS_PY  := python3
-endif
+# Requires uv (https://docs.astral.sh/uv/) and GNU Make (Windows: "winget install ezwinports.make" or
+# "choco install make"). When uv came from pip and is not on the PATH: make install UV="python -m uv".
+UV := uv
 
-PY := $(VENV_PY)
-
-.PHONY: help venv install run lint format typecheck test check lock
+.PHONY: help install run lint format typecheck test check audit lock upgrade
 
 help:
-	@echo "make install     Create the venv if needed and install dependencies"
+	@echo "make install     Create .venv and install exactly what uv.lock holds"
 	@echo "make run         Run the worker (reads .env)"
 	@echo "make lint        ruff check"
 	@echo "make format      ruff format"
 	@echo "make typecheck   mypy (strict)"
 	@echo "make test        pytest"
 	@echo "make check       lint + typecheck + test"
-	@echo "make lock        Regenerate requirements.txt from requirements.in"
+	@echo "make audit       Known vulnerabilities in the locked packages"
+	@echo "make lock        Update uv.lock after editing pyproject.toml"
+	@echo "make upgrade     Bring every package to its newest accepted version"
 
-$(VENV_PY):
-	$(SYS_PY) -m venv venv
-
-venv: $(VENV_PY)
-
-install: $(VENV_PY)
-	$(PY) -m pip install -r requirements-dev.txt
+install:
+	$(UV) sync --locked
 
 run:
-	$(PY) -m app.main
+	$(UV) run python -m app.main
 
 lint:
-	$(PY) -m ruff check app/ tests/ scripts/
-	$(PY) -m ruff format --check app/ tests/ scripts/
+	$(UV) run ruff check app/ tests/ scripts/
+	$(UV) run ruff format --check app/ tests/ scripts/
 
 format:
-	$(PY) -m ruff format app/ tests/
+	$(UV) run ruff format app/ tests/
 
 typecheck:
-	$(PY) -m mypy app/ tests/ scripts/
+	$(UV) run mypy app/ tests/ scripts/
 
 test:
-	$(PY) -m pytest -q
+	$(UV) run pytest -q
 
 check: lint typecheck test
 
+audit:
+	$(UV) audit --locked
+
 lock:
-	$(PY) -m pip install -q uv
-	$(PY) -m uv pip compile requirements.in -o requirements.txt --universal --python-version 3.13
+	$(UV) lock
+
+upgrade:
+	$(UV) lock --upgrade
