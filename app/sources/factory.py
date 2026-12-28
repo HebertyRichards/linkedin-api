@@ -8,6 +8,7 @@ from app.sources.gupy_portal import GupyPortalSource
 from app.sources.himalayas import HimalayasSource
 from app.sources.linkedin_guest import LinkedInGuestSource
 from app.sources.remotar import RemotarSource
+from app.sources.solides import SolidesSource
 from app.sources.workable import WorkableSource
 
 
@@ -23,5 +24,6 @@ def build_sources(
         RemotarSource(client),
         HimalayasSource(client),
         WorkableSource(client),
+        SolidesSource(client),
     ]
     return [source for source in sources if source.name in enabled], gupy if "gupy" in enabled else None

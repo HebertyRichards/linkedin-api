@@ -1,6 +1,6 @@
 # linkedin-api — regras de negócio
 
-Um worker que lê buscas públicas de vagas (LinkedIn, Gupy, Remotar, Himalayas e Workable), dá a cada vaga nova uma
+Um worker que lê buscas públicas de vagas (LinkedIn, Gupy, Remotar, Himalayas, Workable e Sólides), dá a cada vaga nova uma
 nota contra o currículo de quem usa e avisa por email, WhatsApp ou Telegram as que valem a candidatura, com um
 currículo ajustado à vaga. Ele nunca se candidata. O que fica dentro e fora do projeto está no
 [SCOPE.md](SCOPE.md); as decisões difíceis de desfazer, em [docs/adr/](docs/adr/).
@@ -95,7 +95,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   Depois disso, a IA só traduz o que o código montou, e o código confere a tradução (BR-021).
 - **Why:** o currículo nunca pode afirmar algo que a pessoa não fez.
 - **Enforced in:** `build_tailored` em `app/services/tailor.py`; `TailoredResume` em `app/schemas/resume.py`.
-- **Exceptions:** na Gupy, todos os projetos entram (BR-009).
+- **Exceptions:** na Gupy e na Sólides, todos os projetos entram (BR-009, BR-026).
 
 ### BR-008: Resumo ajustado com falha segura
 
@@ -114,8 +114,22 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   `inicio` pede para preencher em vez de inventar a data.
 - **Why:** a IA da Gupy só lê Experiência e Habilidades, não lê o PDF e não tem campo de projetos (ADR 0008).
 - **Enforced in:** `ResumeTailor.tailor` em `app/services/tailor.py`; `gupy_resume` e `gupy_text` em
-  `app/services/gupy_text.py`.
+  `app/services/form_text.py`.
 - **Exceptions:** vale também para a vaga do LinkedIn que se candidata na Gupy (BR-022).
+
+### BR-026: Na Sólides, o texto dos campos do perfil em vez do PDF
+
+- **Rule:** vaga da Sólides leva só `Solides-<empresa>.txt`, com os campos do perfil nesta ordem: Experiência (com todo
+  projeto, no rótulo do BR-009), Formação, Habilidades (todas, da mais ligada à vaga), Idiomas e Sobre mim (o resumo
+  ajustado). O que o currículo não tem (grau da formação, nível da habilidade, data de projeto) sai como "preencha",
+  nunca inventado. CPF, salário, endereço e as perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada
+  contra esse texto.
+- **Why:** lá a candidatura usa um perfil único, digitado em campos, e a maioria das vagas não tem onde anexar um
+  arquivo (ADR 0016).
+- **Enforced in:** `FORMS` e `solides_text` em `app/services/form_text.py`; `ResumeTailor.tailor` em
+  `app/services/tailor.py`; `_resume_lines` em `app/services/messages.py`.
+- **Exceptions:** a vaga do LinkedIn que se candidata na Sólides não é reconhecida e sai com o PDF. O perfil é o mesmo em
+  todas as vagas de lá: trocar o texto para uma muda o que as outras mostram.
 
 ### BR-022: Vaga do LinkedIn que se candidata na Gupy
 
@@ -175,8 +189,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-025: Quem usa escolhe as fontes
 
 - **Rule:** cada fonte tem uma variável `SOURCE_<NOME>` (`SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`,
-  `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`). Sem a variável, a fonte fica ligada. Com `false`, ela não recebe requisição
-  nenhuma: nem no ciclo, nem no resumo, nem no `/vagas`, e não gera aviso de fonte caída. Com a Gupy desligada, a
+  `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`, `SOURCE_SOLIDES`). Sem a variável, a fonte fica ligada. Com `false`, ela não
+  recebe requisição nenhuma: nem no ciclo, nem no resumo, nem no `/vagas`, e não gera aviso de fonte caída. Com a Gupy desligada, a
   consulta do BR-022 também não é feita, e a vaga do LinkedIn sai com o PDF. Pelo menos uma fonte precisa ficar ligada,
   senão o boot para. Valor vazio ou que não é verdadeiro nem falso também para o boot, com o nome da variável.
 - **Why:** nem toda fonte serve a todo currículo, e cada uma gasta notas da IA. Ligada por padrão, uma instalação que
@@ -188,14 +202,16 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### BR-012: O local da busca
 
-- **Rule:** `JOB_LOCATION` vai em inglês, como o LinkedIn escreve (`Brazil`, `São Paulo`). Na Gupy, fica a vaga cuja
+- **Rule:** `JOB_LOCATION` vai em inglês, como o LinkedIn escreve (`Brazil`, `São Paulo`). Na Gupy e na Sólides, fica a vaga cuja
   cidade, estado ou país (Brasil quando o estado vem preenchido) é a primeira parte do `JOB_LOCATION`, sem acento nem
   maiúscula; vaga sem local nenhum passa. Remotar, Himalayas e Workable ficam só com o Brasil.
 - **Why:** o LinkedIn ignora `Brasil` e volta vagas dos EUA; a Gupy também tem vagas fora do Brasil (Lisboa, Coimbra)
-  e não informa o país: vaga do Brasil vem com o estado, a de fora com a cidade e o estado vazio.
-- **Enforced in:** `_Item.in_location` em `app/sources/gupy_portal.py`; `country=BR` em `app/sources/himalayas.py`;
+  e não informa o país: vaga do Brasil vem com o estado, a de fora com a cidade e o estado vazio. A busca da Sólides
+  volta vazia, sem erro, para `Brazil` e `São Paulo`, então ela é feita sem local e o filtro é do worker.
+- **Enforced in:** `in_place` em `app/utils/place.py`, usado em `app/sources/gupy_portal.py` e
+  `app/sources/solides.py`; `country=BR` em `app/sources/himalayas.py`;
   `COUNTRY` em `app/sources/workable.py`.
-- **Exceptions:** um país que não é o Brasil só bate na Gupy pela cidade (`Lisbon` sim, `Portugal` não); vaga remota
+- **Exceptions:** um país que não é o Brasil só bate, na Gupy e na Sólides, pela cidade (`Lisbon` sim, `Portugal` não); vaga remota
   sem local, mas só para quem mora fora, passa (o país só aparece no texto, e a nota lê o texto).
 
 ### BR-024: Um bloqueio não deixa sempre as mesmas buscas para trás
@@ -333,7 +349,7 @@ Números que o código segue; mudar um deles é mudar uma regra.
 | Dependência | Breaker abre após | Fica aberto | Observação |
 |---|---|---|---|
 | LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 429 ou 999 abre na hora; respeita `Retry-After` |
-| Gupy, Remotar, Himalayas, Workable | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy |
+| Gupy, Remotar, Himalayas, Workable, Sólides | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
 | IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |
 | Evolution | 5 falhas | 30 s | sem idempotência: repete só se a conexão falhou antes do envio, ou em 5xx |
@@ -352,7 +368,7 @@ Um anúncio de emprego de uma fonte, identificado por `fonte:id`.
 _Avoid_: job (no texto em português), anúncio
 
 **Fonte**:
-Um site de onde as vagas são lidas: LinkedIn, Gupy, Remotar, Himalayas ou Workable.
+Um site de onde as vagas são lidas: LinkedIn, Gupy, Remotar, Himalayas, Workable ou Sólides.
 _Avoid_: provedor (é o termo dos canais e da IA)
 
 **Busca**:
@@ -402,8 +418,9 @@ _Avoid_: idiomas (é a lista de línguas que a pessoa fala)
 O currículo ajustado no idioma da vaga, feito pela IA e conferido pelo código; só existe quando a vaga está em outro
 idioma.
 
-**Texto da Gupy**:
-O currículo ajustado no formato dos campos de Experiência e Habilidades da Gupy; vai no lugar do PDF.
+**Texto dos campos**:
+O currículo ajustado no formato dos campos do site onde a pessoa se candidata; vai no lugar do PDF. Só existe para a
+Gupy (**texto da Gupy**: Experiência e Habilidades) e para a Sólides (o perfil inteiro).
 
 **Candidatura externa**:
 Vaga do LinkedIn cujo botão de candidatura abre outro site; o LinkedIn não diz qual sem login.
@@ -415,7 +432,7 @@ Um meio de aviso: email (Resend), WhatsApp (Evolution) ou Telegram (Bot API).
 ## Relationships
 
 - Uma **busca** é lida em toda **fonte**; cada **vaga** vem de uma fonte só.
-- Uma **vaga** recebe uma **nota**; com nota 50+, ganha um **currículo ajustado** (ou **texto da Gupy**) e a **nota do
+- Uma **vaga** recebe uma **nota**; com nota 50+, ganha um **currículo ajustado** (ou **texto dos campos**) e a **nota do
   currículo ajustado**; em outro idioma, o anexo é a **tradução**.
 - Um aviso sai por um **canal** e só então suas vagas viram **vistas**.
 

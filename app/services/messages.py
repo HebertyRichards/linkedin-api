@@ -38,18 +38,18 @@ def _score_lines(assessment: Assessment | None) -> list[str]:
 
 
 def _resume_lines(tailored: TailoredFile | None, assessment: Assessment | None = None) -> list[str]:
-    """A preview of what the tailored resume leads with; the full one is the attached file (a Gupy job: the text
-    to paste into its form, no PDF)."""
+    """A preview of what the tailored resume leads with; the full one is the attached file (for a form, such
+    as Gupy's: the text to paste into it, no PDF)."""
     if tailored is None:
         due = assessment is not None and assessment.score >= MIN_SCORE
         return [RESUME_DOWN] if due else []
     resume = tailored.resume
     top = [item.texto for job in resume.experiencias for item in job.destaques][:3]
-    gupy = tailored.attachment.media_type == "text/plain"
-    kind, held = ("Texto para colar na Gupy", "texto") if gupy else ("Currículo ajustado", "currículo")
+    form = tailored.form
+    kind, held = (f"Texto para colar {form.where}", "texto") if form else ("Currículo ajustado", "currículo")
     score: list[str] = []
     if tailored.standard:
-        kind = "Texto padrão para colar na Gupy" if gupy else "Currículo padrão"
+        kind = f"Texto padrão para colar {form.where}" if form else "Currículo padrão"
         score.append(f"O {held} ajustado tirou nota menor que o padrão, então vai o padrão.")
     elif (after := tailored.assessment) is not None and after.score > 0:
         # The gaps left after tailoring are what the resume itself lacks: what to study or add to it.

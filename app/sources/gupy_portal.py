@@ -9,7 +9,6 @@ import html
 import json
 import logging
 import re
-import unicodedata
 from datetime import datetime
 from urllib.parse import quote, urlsplit
 
@@ -19,6 +18,7 @@ from pydantic.alias_generators import to_camel
 from app.errors import SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.sources.base import Listed, TermSearchSource
+from app.utils.place import BRAZIL, in_place, plain
 
 logger = logging.getLogger(__name__)
 
@@ -30,25 +30,18 @@ _JOB_LIST_PATH = ("props", "pageProps", "initialJobList", "data")
 _CAREER_HOST = re.compile(r"([a-z0-9-]+)\.gupy\.io")
 _WORKPLACES = {"remote": "Remoto", "hybrid": "Híbrido", "on-site": "Presencial"}
 _EMPLOYMENT = {"vacancy_type_effective": "Efetivo (CLT)", "vacancy_legal_entity": "Pessoa jurídica (PJ)"}
-# The search has no country field. A job in Brazil comes with its state; a job abroad (Lisbon, Coimbra) with its
-# city and an empty state. So a filled state means Brazil, which JOB_LOCATION may name either way.
-_BRAZIL = {"brazil", "brasil"}
 _WORDS = re.compile(r"\bs[./]a\b|[a-z0-9+#]+")  # "S/A" and "S.A." are one word
 # Words one site adds to a company's name and the other leaves out: "Gertec" / "Gertec Brasil".
-_GENERIC = {*_BRAZIL, "grupo", "group", "sa", "s/a", "s.a", "ltda"}
-
-
-def _plain(text: str) -> str:
-    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().strip().lower()
+_GENERIC = {*BRAZIL, "grupo", "group", "sa", "s/a", "s.a", "ltda"}
 
 
 def _squashed(text: str) -> str:
     """For comparing names across sites: "Back-end" and "Backend " are the same."""
-    return "".join(_WORDS.findall(_plain(text)))
+    return "".join(_WORDS.findall(plain(text)))
 
 
 def _company(name: str) -> str:
-    return "".join(word for word in _WORDS.findall(_plain(name)) if word not in _GENERIC)
+    return "".join(word for word in _WORDS.findall(plain(name)) if word not in _GENERIC)
 
 
 class _Item(BaseModel):
@@ -88,14 +81,9 @@ class _Item(BaseModel):
         )
 
     def in_location(self, location: str) -> bool:
-        """JOB_LOCATION ("Brazil", "São Paulo", "Curitiba, Brazil": its first part) names the job's city, its state
-        or its country, compared without accents or case. A job without a city or state (most remote ones) gives
-        no place: it is kept, and the score reads its text."""
-        if not (self.city or self.state):
-            return True
-        state = _plain(self.state or "")
-        country = _BRAZIL if state else set()
-        return _plain(location.split(",")[0]) in {_plain(self.city or ""), state, *country}
+        # The search has no country field: a job in Brazil comes with its state, one abroad (Lisbon, Coimbra) with its
+        # city and an empty state.
+        return in_place(location, city=self.city or "", state=self.state or "")
 
     @property
     def described(self) -> bool:

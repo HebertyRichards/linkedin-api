@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -10,13 +10,11 @@ from pydantic import BaseModel, ValidationError
 from app.config.settings import Channel
 from app.schemas.job import SentJob, Source, clip
 from app.state.seen_store import write_atomic
+from app.utils.local_time import LOCAL
 from app.utils.mask import redact
 
 logger = logging.getLogger(__name__)
 
-# Brasilia time. A fixed offset: Brazil has no daylight saving, and zoneinfo needs a time zone database that
-# Windows does not have.
-LOCAL = timezone(timedelta(hours=-3))
 # A day whose report could not be sent is given up after this long.
 KEEP_DAYS = 7
 _MAX_EXAMPLE = 300

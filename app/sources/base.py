@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # A digest reads every job before asking any page: the widest read (Remotar, 3 searches x 4 OR alternatives x
 # 50 jobs = 600) must fit, or its first jobs are evicted and count as page failures. ~6 KB each at most.
 _MAX_CACHED_DETAILS = 1000
-_TIMEOUT_SECONDS = 10.0
+TIMEOUT_SECONDS = 10.0
 _BLOCKED_STATUS = {403, 429}
 JSON_HEADERS = {"User-Agent": "linkedin-api-job-alert/0.1", "Accept": "application/json"}
 
@@ -74,14 +74,14 @@ class Listed:
     job: Job
     published: datetime
     described: bool  # has a description: a whole answer without one means the layout changed
-    details: Callable[[], JobDetails]  # built only for a job that is kept
+    details: Callable[[], JobDetails] | None  # built only for a job that is kept; None: fetch_details asks for them
     wanted: bool = True  # False: recognized, but left out on purpose (a copy from another source, abroad)
 
 
 class TermSearchSource(ABC):
-    """A search that does not understand OR, NOT or quotes and already brings each job's description: each OR
-    alternative is one request (page 1 only), spaced by `term_delay`; NOT is applied to the titles by the
-    watcher. Requests carry no login and no cookies; 403 and 429 are a block."""
+    """A search that does not understand OR, NOT or quotes and already brings each job's description (one that cuts it
+    overrides `fetch_details`): each OR alternative is one request (page 1 only), spaced by `term_delay`; NOT is
+    applied to the titles by the watcher. Requests carry no login and no cookies; 403 and 429 are a block."""
 
     name: Source
     pages_need_requests = False
@@ -129,7 +129,8 @@ class TermSearchSource(ABC):
                 if not listed.wanted or (since is not None and listed.published < since) or job.key in jobs:
                     continue
                 jobs[job.key] = job
-                self._details.keep(job, listed.details())
+                if listed.details is not None:
+                    self._details.keep(job, listed.details())
             # A renamed field would otherwise pass for "no new jobs", or for jobs with no text, forever.
             if raw_jobs and not recognized:
                 raise self._layout_changed("no job recognized in the answer")
@@ -145,8 +146,14 @@ class TermSearchSource(ABC):
         self, url: str, *, headers: Mapping[str, str], params: Mapping[str, str] | None = None
     ) -> httpx.Response:
         """A 200 answer. Anything else feeds the breaker and raises SourceUnavailableError."""
+        return self._ok(
+            await self._answer(self._client.get(url, params=params, headers=headers, timeout=TIMEOUT_SECONDS))
+        )
+
+    async def _answer(self, request: Awaitable[httpx.Response]) -> httpx.Response:
+        """Any answer but a block. No answer, or a block, feeds the breaker and raises SourceUnavailableError."""
         try:
-            response = await self._client.get(url, params=params, headers=headers, timeout=_TIMEOUT_SECONDS)
+            response = await request
         except httpx.HTTPError as e:
             self._breaker.record_failure()
             raise SourceUnavailableError(f"network error: {type(e).__name__}") from e
@@ -154,6 +161,9 @@ class TermSearchSource(ABC):
             retry_after = parse_retry_after(response.headers.get("retry-after"))
             self._breaker.trip(retry_after)
             raise SourceUnavailableError(f"blocked ({response.status_code})", blocked=True, retry_after=retry_after)
+        return response
+
+    def _ok(self, response: httpx.Response) -> httpx.Response:
         if response.status_code != 200:
             self._breaker.record_failure()
             raise SourceUnavailableError(f"status {response.status_code}")
@@ -165,6 +175,9 @@ class TermSearchSource(ABC):
             data: object = response.json()
         except ValueError:
             data = None
+        return self._list_in(data, key)
+
+    def _list_in(self, data: object, key: str) -> list[object]:
         jobs = data.get(key) if isinstance(data, dict) else None
         if not isinstance(jobs, list):
             raise self._layout_changed("no job list in the answer")
