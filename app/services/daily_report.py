@@ -1,7 +1,7 @@
 import asyncio
 import hashlib
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from app.channels.base import Attachment, Message, Notifier
 from app.channels.email import EmailNotifier
 from app.config.settings import Channel, Settings
 from app.errors import ChannelError
+from app.schemas.job import Source
 from app.services.messages import report_message
 from app.services.report_pdf import render_report, summary_lines
 from app.state.daily_stats import DailyStats, DayCounts, FailureCounter
@@ -38,12 +39,14 @@ class DailyReport:
         *,
         service: str,
         destinations: Mapping[Channel, str],
+        sources: Collection[Source],
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         self.stats = stats
         self.notifier = notifier
         self._service = service
         self._destinations = destinations
+        self._sources = sources
         self._clock = clock
         self._retry_at: datetime | None = None
 
@@ -75,7 +78,7 @@ class DailyReport:
         await self.stats.save()
 
     def message(self, day: date, counts: DayCounts) -> Message:
-        pdf = render_report(day, counts, self._service, self._destinations)
+        pdf = render_report(day, counts, self._service, self._destinations, self._sources)
         failures = counts.errors + counts.warnings
         subject = (
             f"Relatório diário {day:%d/%m/%Y} ({self._service}): "
@@ -111,4 +114,5 @@ def build_report(settings: Settings, client: httpx.AsyncClient) -> DailyReport |
         EmailNotifier(client, settings, recipient=settings.admin_email_to),
         service=settings.railway_service_name,
         destinations={name: addresses[name] for name in settings.channels},
+        sources=settings.sources,
     )

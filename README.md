@@ -33,6 +33,8 @@ Ele não se candidata por você e não precisa de banco de dados.
 
 ## Como funciona
 
+"Todas as fontes" são as ligadas; por padrão, as cinco ([Escolher as plataformas](#escolher-as-plataformas)).
+
 ```
 no boot (antes do primeiro ciclo) e a cada 6 horas: resumo
   para cada busca, em todas as fontes: vagas dos últimos 7 dias (LinkedIn: f_TPR=r604800, até 3 páginas)
@@ -108,6 +110,7 @@ nunca mostra os valores.
 | `WORKPLACE_REMOTE` | não | `true` | `true` aceita vaga remota, de qualquer lugar |
 | `WORKPLACE_HYBRID_IN` | não | `BR` | Onde aceitar vaga híbrida: siglas dos estados separadas por vírgula (`SP,RJ`), `BR` para qualquer lugar do Brasil ou vazio para nunca |
 | `WORKPLACE_ONSITE_IN` | não | vazio (nunca) | O mesmo para vaga presencial. Vaga híbrida ou presencial cujo estado não dá para ler é descartada; vaga em que a IA não achou o modelo de trabalho passa. Pelo menos um dos três modelos precisa ser aceito, senão o boot para |
+| `SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`, `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE` | não | `true` | Uma por plataforma: sem a variável, ela é lida; `false` desliga. Veja [Escolher as plataformas](#escolher-as-plataformas) |
 | `RESEND_API_KEY` | email | — | Chave de API do Resend |
 | `EMAIL_TO` | email | — | Quem recebe o email |
 | `EMAIL_FROM` | não | `onboarding@resend.dev` | Remetente: `alerts@your-domain.com` ou `Alerts <alerts@your-domain.com>` |
@@ -185,6 +188,20 @@ O worker lê as mensagens do robô por long polling (`getUpdates`), então não 
 vinda de `TELEGRAM_CHAT_ID`; qualquer outra conversa é ignorada. Num grupo, todo membro pode mandar comandos. Um comando
 enviado com o worker desligado é descartado. Duas instâncias lendo o mesmo robô (durante um deploy) recebem um 409 por
 um momento; o worker espera 30 s e lê de novo. Se o token vazar, mande `/revoke` ao @BotFather e configure o novo.
+
+### Escolher as plataformas
+
+As cinco plataformas vêm ligadas. Para desligar uma, crie a variável dela com `false` (por exemplo `SOURCE_REMOTAR=false`)
+e publique de novo: ela não recebe mais nenhuma requisição, nem no ciclo, nem no resumo, nem no `/vagas`.
+
+- **Para religar, apague a variável ou ponha `true`.** Em branco, o worker para no boot com o nome dela. As cinco em
+  `false` também param o boot.
+- **Confira o nome:** uma variável escrita errado é ignorada, e a plataforma continua ligada. A linha
+  `Watching ... on linkedin, gupy, ...` do log, no boot, mostra quais estão sendo lidas.
+- **Remotar, Himalayas e Workable só trazem vagas do Brasil.** Se você busca em outro país, desligue as três.
+- **`SOURCE_GUPY=false` também desliga a procura da vaga do LinkedIn na Gupy:** ela passa a ir com o PDF, sem o texto e
+  o link da Gupy.
+- **Com uma plataforma só, um bloqueio dela para todos os avisos** até ela voltar.
 
 ### Relatório diário
 
