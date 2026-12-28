@@ -184,6 +184,21 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Exceptions:** um país que não é o Brasil só bate na Gupy pela cidade (`Lisbon` sim, `Portugal` não); vaga remota
   sem local, mas só para quem mora fora, passa (o país só aparece no texto, e a nota lê o texto).
 
+### BR-024: Um bloqueio não deixa sempre as mesmas buscas para trás
+
+- **Rule:** um bloqueio encerra a leitura daquela fonte, e a próxima leitura (ciclo, resumo ou `/vagas`) começa pela
+  busca que ele cortou. Bloqueada logo na primeira, a próxima começa pela seguinte; com o breaker já aberto, a vez não
+  muda. No boot, começa pela busca há mais tempo sem leitura. No ciclo, cada busca lê desde a sua última leitura, mais
+  30 minutos, no mínimo 1 hora e no máximo 24. A leitura só conta depois que as vagas dela foram entregues ou
+  descartadas; com todos os canais fora, não conta.
+- **Why:** com a ordem fixa, as últimas buscas nunca eram lidas numa fonte que bloqueia no meio, e com a janela fixa a
+  vaga publicada durante o bloqueio se perdia. Os 30 minutos cobrem a vaga que demora a aparecer na busca.
+- **Enforced in:** `Watcher._read_searches`, `Watcher._first_search` e `Watcher._cycle_window` em
+  `app/services/watcher.py`; `last_read` em `app/state/seen_store.py` (no `STATE_FILE`, quando há um).
+- **Exceptions:** o resumo e o `/vagas` não contam como leitura: podem parar com vaga ainda sem nota. Vaga sem nota
+  (BR-002) não segura a janela: ela espera o resumo. Uma busca com mais alternativas de OR do que a fonte aceita de uma
+  vez nunca termina, só deixa de travar as outras. Sem `STATE_FILE`, um reinício volta a janela para 1 hora.
+
 ### Resumo e comandos
 
 ### BR-013: Resumo no boot e a cada 6 horas, em rodadas
@@ -330,7 +345,8 @@ Um dos termos de `JOB_KEYWORDS`, com OR e NOT.
 _Avoid_: filtro, query
 
 **Ciclo**:
-Uma leitura da última hora em todas as fontes, a cada `POLL_INTERVAL_SECONDS`.
+Uma leitura das vagas novas em todas as fontes, a cada `POLL_INTERVAL_SECONDS`: a última hora, ou mais para a busca que
+ficou para trás (BR-024).
 _Avoid_: rodada (é a parte de um resumo)
 
 **Resumo**:

@@ -8,7 +8,7 @@ from typing import Protocol
 
 import httpx
 
-from app.errors import SourceUnavailableError
+from app.errors import CircuitOpenError, SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.utils.circuit_breaker import CircuitBreaker
 from app.utils.retry import parse_retry_after
@@ -108,7 +108,7 @@ class TermSearchSource(ABC):
 
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         if not self._breaker.allow():
-            raise SourceUnavailableError("circuit open", blocked=True)
+            raise CircuitOpenError
         now = self._clock()
         since = None if window_seconds is None else now - timedelta(seconds=window_seconds)
         jobs: dict[str, Job] = {}

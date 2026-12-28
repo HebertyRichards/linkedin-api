@@ -63,7 +63,8 @@ class _Item(BaseModel):
 class HimalayasSource(TermSearchSource):
     # `location` is not used: the searches are for Brazil, so country=BR is fixed in the request. Only page 1
     # (20 jobs) is read: sort=recent puts the newest first (mostly by date, as seen on 2026-11-18) and the cycle
-    # asks for the last hour, so more than 20 new jobs per term is not expected.
+    # asks for the last hour, so more than 20 new jobs per term is not expected (after a long block, up to a day: the
+    # older ones may be missed).
     name: Source = "himalayas"
 
     async def _fetch_term(self, term: str, window_seconds: int | None) -> list[object]:

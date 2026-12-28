@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -19,10 +19,12 @@ class _State(BaseModel):
     searches: list[str]
     # Job key -> day it was first seen. Nothing about the job itself is kept (LGPD: data minimization).
     seen: dict[str, str]
+    # Search -> its last read by a cycle. Optional: a file from before this field keeps its jobs and baselines.
+    last_read: dict[str, AwareDatetime] = {}
 
 
 class SeenStore:
-    """Jobs already notified, plus the searches that already had their baseline.
+    """Jobs already notified, plus the searches that already had their baseline and when each was last read.
 
     Memory only by default. With a path, the state is loaded at boot and rewritten after each change
     through a temp file and a rename, so a crash mid-write never leaves half a file behind.
@@ -32,6 +34,7 @@ class SeenStore:
         self._path = path
         self._seen: dict[str, str] = {}
         self._searches: set[str] = set()
+        self._last_read: dict[str, datetime] = {}
 
     def load(self) -> None:
         if self._path is None or not self._path.exists():
@@ -43,6 +46,7 @@ class SeenStore:
             return
         self._seen = state.seen
         self._searches = set(state.searches)
+        self._last_read = dict(state.last_read)
         logger.info("Loaded %d seen jobs and %d searches from the state file", len(self._seen), len(self._searches))
 
     def has_baseline(self, search: str) -> bool:
@@ -50,6 +54,12 @@ class SeenStore:
 
     def add_baseline(self, search: str) -> None:
         self._searches.add(search)
+
+    def last_read(self, search: str) -> datetime | None:
+        return self._last_read.get(search)
+
+    def set_last_read(self, searches: Iterable[str], now: datetime) -> None:
+        self._last_read.update(dict.fromkeys(searches, now))
 
     def is_seen(self, key: str) -> bool:
         return key in self._seen
@@ -70,7 +80,8 @@ class SeenStore:
     async def save(self) -> None:
         if self._path is None:
             return
-        payload = _State(searches=sorted(self._searches), seen=self._seen).model_dump_json()
+        state = _State(searches=sorted(self._searches), seen=self._seen, last_read=self._last_read)
+        payload = state.model_dump_json()
         try:
             await asyncio.to_thread(write_atomic, self._path, payload)
         except OSError as e:
