@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from app.errors import SourceUnavailableError
+from app.errors import CircuitOpenError, SourceUnavailableError
 from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.services.assessor import Assessor
 from app.services.dispatcher import Dispatcher
@@ -24,9 +24,12 @@ logger = logging.getLogger(__name__)
 SOURCE_DOWN_ALERT_AFTER = timedelta(hours=1)
 # The poll interval moves ±20% so requests do not land on the same second every time.
 INTERVAL_JITTER = 0.2
-# The cycle reads the last hour, wider than the poll interval on purpose: a job can reach the search a
-# while after its posting time, and the seen-set already drops the repeats.
+# The cycle reads each search since its last read plus a margin: a job can reach the search a while after its
+# posting time, and the seen-set already drops the repeats. At least the last hour, and at most a day: more
+# would bring a flood of jobs to score at once, and Workable only filters by whole days.
 CYCLE_WINDOW_SECONDS = 3600
+MAX_CYCLE_WINDOW_SECONDS = 24 * 3600
+_LATE_JOB_MARGIN = timedelta(minutes=30)
 # The digest reads the jobs of the last 7 days: what fits the resume and is still open, not a year-old posting.
 # At boot, so a deploy finds the jobs at once (the first cycle only takes the baseline), then every 6 hours.
 DIGEST_WINDOW_SECONDS = 7 * 24 * 3600
@@ -42,12 +45,13 @@ _MAX_PAGE_FAILURES = 3
 # Bound for the failure counts; past it they are forgotten (worst case a broken page gets 3 more tries).
 _FAILURES_LIMIT = 1000
 _ANY_BUT_ONSITE = WorkplaceFilter()
+# The seconds back that a read asks for, by source and search (None: any date).
+_Window = Callable[[Source, str], int | None]
 
 
 def stall_after(interval_seconds: int) -> float:
     """How long the loop may go without a heartbeat. The longest normal silence is one sleep (the interval
-    +20%) or one step: a cycle that scores and tailors 10 jobs, with the LLM waiting out its per-minute
-    limit, takes up to ~50 min. One more hour of margin, so only a real stall restarts the worker."""
+    +20%): a step beats on each job it scores. At least two hours, so only a real stall restarts the worker."""
     return max(interval_seconds * (1 + INTERVAL_JITTER), 3600.0) + 3600.0
 
 
@@ -140,6 +144,7 @@ class Watcher:
         self._page_failures: dict[str, int] = {}
         self._failing_since: dict[Source, datetime] = {}
         self._down_alert_sent: set[Source] = set()
+        self._next_search: dict[Source, int] = {}  # where each source's next read starts (BR-024)
         self._lock = asyncio.Lock()
         self.last_cycle_at: datetime | None = None
         # Due at boot: run() takes the digest before the first cycle, so the baseline does not hide these jobs.
@@ -148,7 +153,7 @@ class Watcher:
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             for step in (self.digest_if_due, self.cycle):
-                self._heartbeat()  # alive: the longest silence is one step or one sleep, never both
+                self._heartbeat()
                 try:
                     async with self._lock:
                         await step()
@@ -164,16 +169,17 @@ class Watcher:
         now = self._clock()
         new: dict[str, Job] = {}
         state_changed = False
-        read = answered_count = 0
-        for source, answered in await self._read_sources(CYCLE_WINDOW_SECONDS):
+        read = 0
+        answered_ids: list[str] = []
+        for source, answered in await self._read_sources(self._cycle_window):
             read += len(self._searches)
-            answered_count += len(answered)
             await self._track_source_health(source.name, now, all_failed=not answered)
             for keywords, jobs in answered:
                 # The old LinkedIn ids ("keywords|location") are left behind: LinkedIn takes a new baseline on its
                 # first cycle after the switch. Wanted: its search changed (no Easy Apply filter), and that first
                 # cycle would otherwise score a flood of jobs.
-                search_id = f"{source.name}|{keywords}|{self._location}".lower()
+                search_id = self._search_id(source.name, keywords)
+                answered_ids.append(search_id)
                 if not self._store.has_baseline(search_id):
                     # First successful read of this search: what is already posted is not news.
                     self._store.mark((job.key for job in jobs), now)
@@ -187,16 +193,18 @@ class Watcher:
                     if not self._store.is_seen(job.key):
                         new.setdefault(job.key, job)
 
-        if new:
-            await self._notify(list(new.values()), now)
+        # Only after the delivery: a worker stopped before it, or with every channel down, reads these jobs again.
+        if (not new or await self._notify(list(new.values()), now)) and answered_ids:
+            self._store.set_last_read(answered_ids, now)
+            state_changed = True
         if self._store.prune(now) or state_changed:
             await self._store.save()
         self.last_cycle_at = now
         # A quiet cycle logs at DEBUG; the digest line every 6 hours shows the worker is alive.
         logger.log(
-            logging.INFO if new or answered_count < read else logging.DEBUG,
+            logging.INFO if new or len(answered_ids) < read else logging.DEBUG,
             "Cycle done: %d of %d search(es) answered, %d new job(s)",
-            answered_count,
+            len(answered_ids),
             read,
             len(new),
         )
@@ -273,7 +281,6 @@ class Watcher:
         batch = _Batch([])
         checked = pending = 0
         for start in range(0, len(queue), MAX_PER_MESSAGE):
-            self._heartbeat()  # a round can take long (LLM per-minute limit): the watchdog must not see a stall
             group = queue[start : start + MAX_PER_MESSAGE]
             batch = await self._assess(group, now)
             checked += len(group)
@@ -295,34 +302,63 @@ class Watcher:
         answered at least one search."""
         answered: list[list[Job]] = []
         complete = True
-        for _, searches in await self._read_sources(window_seconds):
+        for _, searches in await self._read_sources(lambda *_: window_seconds):
             complete = complete and bool(searches)
             answered += [jobs for _, jobs in searches]
         return answered, complete
 
-    async def _read_sources(self, window_seconds: int | None) -> list[tuple[JobSource, list[tuple[str, list[Job]]]]]:
+    def _search_id(self, source: Source, keywords: str) -> str:
+        return f"{source}|{keywords}|{self._location}".lower()
+
+    def _cycle_window(self, source: Source, keywords: str) -> int:
+        """Seconds back to this search's last read, plus the margin: a search left out by a block catches up."""
+        last_read = self._store.last_read(self._search_id(source, keywords))
+        if last_read is None:
+            return CYCLE_WINDOW_SECONDS
+        since_last = int((self._clock() - last_read + _LATE_JOB_MARGIN).total_seconds())
+        return min(max(since_last, CYCLE_WINDOW_SECONDS), MAX_CYCLE_WINDOW_SECONDS)
+
+    def _first_search(self, source: Source) -> int:
+        """Where this read starts: the search left behind by the last block. At boot, the one unread for longest."""
+        if source not in self._next_search:
+            last_reads = [self._store.last_read(self._search_id(source, keywords)) for keywords in self._searches]
+            never = datetime.min.replace(tzinfo=UTC)
+            self._next_search[source] = min(range(len(last_reads)), key=lambda i: last_reads[i] or never)
+        return self._next_search[source]
+
+    async def _read_sources(self, window: _Window) -> list[tuple[JobSource, list[tuple[str, list[Job]]]]]:
         """Every source at the same time: each waits on its own site, so a slow one does not hold the others.
         Within a source the searches stay one after another, spaced. Results come in the order of the sources.
         A bug in one read stops the others (TaskGroup): left running, they would overlap the next step's reads."""
         sources = list(self._sources.values())
         async with asyncio.TaskGroup() as group:
-            reads = [group.create_task(self._read_searches(source, window_seconds)) for source in sources]
+            reads = [group.create_task(self._read_searches(source, window)) for source in sources]
         return [(source, read.result()) for source, read in zip(sources, reads, strict=True)]
 
-    async def _read_searches(self, source: JobSource, window_seconds: int | None) -> list[tuple[str, list[Job]]]:
+    async def _read_searches(self, source: JobSource, window: _Window) -> list[tuple[str, list[Job]]]:
         """Each search that `source` answered, with its jobs. A failed search is logged and left out.
 
-        A block stops this source's read: its other searches would only fail too, one warning each.
+        A block stops this source's read: its other searches would only fail too, one warning each. The next read
+        starts at the search it cut. Blocked at the very first one, it starts at the following one: a search too big
+        for the site would hold the others forever. An open breaker there takes no turn: nothing was asked.
         """
         answered: list[tuple[str, list[Job]]] = []
-        for index, keywords in enumerate(self._searches):
-            if index:
+        first = self._first_search(source.name)
+        for turn in range(len(self._searches)):
+            index = (first + turn) % len(self._searches)
+            keywords = self._searches[index]
+            if turn:
                 await asyncio.sleep(random.uniform(*self._search_spacing))  # noqa: S311
             try:
+                window_seconds = window(source.name, keywords)
                 jobs = await source.fetch_recent(keywords, self._location, window_seconds=window_seconds)
             except SourceUnavailableError as e:
                 logger.warning("%s search '%s' failed: %s", source.name, keywords, e)
                 if e.blocked:
+                    if turn:
+                        self._next_search[source.name] = index
+                    elif not isinstance(e, CircuitOpenError):
+                        self._next_search[source.name] = (index + 1) % len(self._searches)
                     break
                 continue
             terms = excluded_terms(keywords)
@@ -347,6 +383,7 @@ class Watcher:
         pending = 0
         pages = _Pages()
         for job in jobs:
+            self._heartbeat()  # a page, a score and a resume per job: the watchdog must not see a stall
             assessment = self._assessor.cached(job)
             details = None
             if assessment is None and job.source not in pages.blocked:
@@ -432,17 +469,18 @@ class Watcher:
                 return None
         return await self._tailor.tailor(job, details, base)
 
-    async def _notify(self, jobs: list[Job], now: datetime) -> None:
+    async def _notify(self, jobs: list[Job], now: datetime) -> bool:
+        """False: every channel is down, and the jobs left are not marked as seen."""
         batch = await self._assess(jobs, now)
         for group in batches(batch.jobs):
             message = job_message(group, batch.scores, batch.tailored)
             channel = await self._dispatcher.deliver(message)
             if channel is None:
-                # Left unmarked on purpose: the next cycle tries these jobs again.
-                return
+                return False  # left unmarked on purpose: the next cycle tries these jobs again
             self._store.mark(message.keys, now)
             await self._store.save()
             logger.info("Notified %d job(s) via %s", len(group), channel)
+        return True
 
     async def _track_source_health(self, name: Source, now: datetime, *, all_failed: bool) -> None:
         """For a source the cycle read: an alert once per outage, after SOURCE_DOWN_ALERT_AFTER of failures."""

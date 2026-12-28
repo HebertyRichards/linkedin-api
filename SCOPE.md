@@ -79,11 +79,13 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Vaga 50+ em outro idioma chega com o anexo nesse idioma, ou no idioma do YAML com "Tradução indisponível".
   - Com o principal fora (breaker aberto, ou WhatsApp sem `open`), o aviso chega pela reserva no mesmo ciclo.
   - Com todos os canais fora, nada é marcado, e o próximo ciclo reenvia.
-  - Com `STATE_FILE`, um restart não reenvia vaga já avisada.
+  - Com `STATE_FILE`, um restart não reenvia vaga já avisada, e a busca que estava atrasada continua a se recuperar.
 - **Fontes**
   - Cada vaga mostra a fonte no fim da linha, e o link abre a vaga certa.
   - Todas as fontes são lidas em todo ciclo, ao mesmo tempo; com o LinkedIn cheio de vagas, o resumo e o `/vagas`
     ainda trazem as das outras.
+  - Uma fonte que bloqueia no meio ainda tem todas as buscas lidas em poucos ciclos, e a vaga publicada durante o
+    bloqueio chega quando a busca volta (até 24 horas).
   - Uma fonte falhando por 1 hora gera um aviso só dela, e as outras seguem avisando.
   - Na Gupy, só chegam vagas do `JOB_LOCATION` (ou sem local).
 - **Telegram**

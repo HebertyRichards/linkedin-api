@@ -10,6 +10,13 @@ class SourceUnavailableError(Exception):
         self.retry_after = retry_after
 
 
+class CircuitOpenError(SourceUnavailableError):
+    """The source's own breaker is open: nothing was asked of the site."""
+
+    def __init__(self) -> None:
+        super().__init__("circuit open", blocked=True)
+
+
 class RetryableError(Exception):
     """A failed attempt worth repeating: network error, 429 or 5xx."""
 

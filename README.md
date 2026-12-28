@@ -45,6 +45,8 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   LinkedIn: para cada busca (máximo 3), vagas publicadas na última hora (f_TPR=r3600), até 3 páginas
   Gupy, Remotar, Himalayas, Workable: cada alternativa do OR é uma requisição (página 1, com 2 s de
     intervalo), vagas publicadas na última hora; as aspas são retiradas
+  um bloqueio encerra a leitura da fonte, e a próxima começa pela busca que ficou para trás; ela lê desde a sua
+    última leitura (até 24 horas), então recupera as vagas publicadas durante o bloqueio
   título com um termo do NOT é descartado; nova = chave da vaga (fonte:id) ainda não vista
   primeira leitura de uma busca numa fonte = baseline: o que já está publicado é marcado como visto, sem aviso
   dá nota a cada vaga nova: 50 ou mais -> envia
@@ -90,7 +92,7 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   do Remotar, do Himalayas ou do Workable em que nenhuma vaga é reconhecida é falha, e não "0 vagas".
 - **Um ciclo escreve uma linha no log** (`Cycle done: 2 of 2 search(es) answered, 1 new job(s)`) só quando achou vaga
   nova ou uma busca falhou; um ciclo sem novidade sai em `DEBUG`. A linha `Digest done`, a cada 6 horas, mostra que o
-  worker está vivo. Um bloqueio (429) para a leitura daquela fonte na primeira busca, com um aviso só. Os logs vão para
+  worker está vivo. Um bloqueio (429) para a leitura daquela fonte ali mesmo, com um aviso só. Os logs vão para
   o stdout.
 
 ## Variáveis de ambiente
@@ -126,7 +128,7 @@ nunca mostra os valores.
 | `LLM_FALLBACK_API_URL` | não (as três ou nenhuma) | — | Segundo provedor compatível com a OpenAI, usado quando o primeiro não responde (por exemplo o Groq, `https://api.groq.com/openai/v1`) |
 | `LLM_FALLBACK_API_KEY` | com a reserva | — | Chave desse provedor |
 | `LLM_FALLBACK_MODEL` | com a reserva | — | Um modelo só para a nota e o currículo; precisa aceitar saída estruturada (json_schema) |
-| `STATE_FILE` | não | só em memória | Caminho do arquivo de vagas vistas, por exemplo `/data/seen.json` num volume |
+| `STATE_FILE` | não | só em memória | Caminho do arquivo com as vagas vistas e a última leitura de cada busca, por exemplo `/data/seen.json` num volume |
 | `ADMIN_EMAIL_TO` | não | — (sem relatório) | Quem opera o worker: recebe o [relatório diário](#relatório-diário) e os avisos de fonte fora do ar. Precisa de `RESEND_API_KEY` |
 | `LOG_LEVEL` | não | `INFO` | Nível do log |
 | `APP_ENV` | não | `development` | `production` muda os logs para JSON |
@@ -283,7 +285,7 @@ mais gera um aviso. Para parar, Ctrl+C.
 1. **New → GitHub Repo** e escolha este repositório. O Railway constrói o `Dockerfile`. Não precisa de porta nem de
    healthcheck: é um worker.
 2. Em **Variables**, preencha as variáveis acima e `APP_ENV=production`.
-3. **Recomendado:** guarde as vagas vistas entre um deploy e outro. Sem isso, cada deploy começa uma baseline nova, e o
+3. **Recomendado:** guarde as vagas vistas e a última leitura de cada busca entre um deploy e outro. Sem isso, cada deploy começa uma baseline nova, e o
    resumo do boot pode mandar de novo uma vaga dos últimos 7 dias que você já recebeu.
    - Clique com o botão direito no serviço → **Attach Volume**, com o caminho `/data`.
    - Preencha `STATE_FILE=/data/seen.json`.

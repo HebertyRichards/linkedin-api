@@ -134,7 +134,7 @@ def parse_job_list(page: str) -> list[object]:
 class GupyPortalSource(TermSearchSource):
     # Only the jobs in JOB_LOCATION are kept (`in_location`): Gupy also lists jobs abroad. Only page 1
     # (the newest 12) is read: results come newest first and the cycle asks for the last hour, so a term with
-    # more than 12 new jobs is not expected.
+    # more than 12 new jobs is not expected (after a long block, up to a day: the older ones may be missed).
     name: Source = "gupy"
 
     async def _fetch_term(self, term: str, window_seconds: int | None) -> list[object]:

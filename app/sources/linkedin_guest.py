@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 import httpx
 from pydantic import ValidationError
 
-from app.errors import SourceUnavailableError
+from app.errors import CircuitOpenError, SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.utils.circuit_breaker import CircuitBreaker
 from app.utils.retry import parse_retry_after
@@ -192,7 +192,7 @@ class LinkedInGuestSource:
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         # Results are not sorted by date, so the whole window is read instead of only the first page.
         if not self._breaker.allow():
-            raise SourceUnavailableError("circuit open", blocked=True)
+            raise CircuitOpenError
         jobs: list[Job] = []
         for page in range(MAX_PAGES):
             if page:
@@ -208,7 +208,7 @@ class LinkedInGuestSource:
         """One job page. Only a block answer touches the breaker: a page that fails to parse must not
         stop the search itself. An open circuit counts as a block, so the caller holds the job."""
         if not self._breaker.allow():
-            raise SourceUnavailableError("circuit open", blocked=True)
+            raise CircuitOpenError
         try:
             response = await self._client.get(DETAIL_URL.format(id=job.id), headers=_HEADERS, timeout=_TIMEOUT_SECONDS)
         except httpx.HTTPError as e:

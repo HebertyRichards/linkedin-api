@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -13,6 +14,7 @@ from app.services.llm import ChatClient
 from app.services.tailor import TailoredFile
 from app.services.watcher import Watcher
 from app.services.workplace import WorkplaceFilter
+from app.sources.base import JobSource
 from app.state.seen_store import SeenStore
 
 WHATSAPP: dict[str, object] = {
@@ -233,7 +235,7 @@ def make_watcher(
     source: FakeSource | None,
     channels: list[FakeNotifier],
     *,
-    sources: list[FakeSource] | None = None,
+    sources: Sequence[JobSource] | None = None,
     store: SeenStore | None = None,
     clock: Clock | None = None,
     searches: list[str] | None = None,

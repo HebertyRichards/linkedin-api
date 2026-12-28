@@ -77,7 +77,8 @@ class _Item(BaseModel):
 
 class RemotarSource(TermSearchSource):
     # `location` is not used: Remotar lists remote jobs in Brazil only. Only page 1 (the newest 50) is read:
-    # results come newest first and the cycle asks for the last hour, so more than 50 new jobs is not expected.
+    # results come newest first and the cycle asks for the last hour, so more than 50 new jobs is not expected (after a
+    # long block, up to a day: the older ones may be missed).
     name: Source = "remotar"
 
     async def _fetch_term(self, term: str, window_seconds: int | None) -> list[object]:
