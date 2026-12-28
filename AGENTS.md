@@ -42,7 +42,8 @@ app/
   schemas/resume.py        # resume YAML without the contact block (the only part an LLM sees); Profile = resume + contact
   sources/                 # JobSource protocol + DetailsCache + linkedin_guest (public search page) +
                            # gupy_portal (__NEXT_DATA__ JSON of portal.gupy.io) + remotar, himalayas,
-                           # workable (public JSON); all read on every cycle, at the same time; factory (build_sources)
+                           # workable (public JSON); the enabled ones read on every cycle, at the same
+                           # time; factory (build_sources)
   channels/                # Notifier protocol + email (Resend) + whatsapp (Evolution) + telegram (Bot API) +
                            # factory (build_channels)
   services/                # watcher (the cycle), dispatcher (primary -> fallback), messages (text),
@@ -71,7 +72,8 @@ tests/
   a channel accepted it.
 - **New source:** a class with the `JobSource` shape (`name`, `pages_need_requests`, `fetch_recent`,
   `fetch_details`), added to `build_sources` (`sources/factory.py`); its name and id shape go in `Source`,
-  `SOURCE_LABELS` and `_ID_SHAPES` (`schemas/job.py`). A search that already brings the description (no OR/NOT)
+  `SOURCE_LABELS` and `_ID_SHAPES` (`schemas/job.py`), and its on/off variable in `Settings` (`source_<name>` and
+  `sources`, BR-025). A search that already brings the description (no OR/NOT)
   subclasses `TermSearchSource` (`sources/base.py`) and writes only `_fetch_term` and `_read`.
 - **New channel:** a class with the `Notifier` shape, added to `build_channels`
   (`channels/factory.py`). Nothing else changes.

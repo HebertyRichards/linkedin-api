@@ -25,7 +25,7 @@ def test_markup_in_a_log_line_does_not_break_the_pdf() -> None:
     failure = Failure(level=40, logger="app", count=1, last_at=now, example="</td></tr></table><td>")
     counts = DayCounts(since=now, boots=1, failures={"1": failure})
 
-    assert render_report(date(2026, 10, 25), counts, "a&b <svc>", {}).startswith(b"%PDF")
+    assert render_report(date(2026, 10, 25), counts, "a&b <svc>", {}, []).startswith(b"%PDF")
 
 
 def test_a_missing_variable_is_an_error() -> None:

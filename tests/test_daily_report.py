@@ -12,14 +12,16 @@ from app.channels.base import Message
 from app.config.logging_config import setup_logging
 from app.config.settings import Channel
 from app.errors import ChannelRejectedError, ChannelUnavailableError
+from app.schemas.job import Source
 from app.services.daily_report import DailyReport, build_report
 from app.services.dispatcher import Dispatcher
 from app.services.messages import job_message, source_down_message
-from app.services.report_pdf import failure_rows, job_rows, render_report
+from app.services.report_pdf import failure_rows, job_rows, render_report, source_rows
 from app.state.daily_stats import DailyStats, FailureCounter
 from tests.helpers import TELEGRAM, Clock, FakeNotifier, assessment, job, make_settings
 
 DESTINATIONS: dict[Channel, str] = {"telegram": "", "email": "m***@example.com"}
+SOURCES: list[Source] = ["linkedin", "gupy"]
 logger = logging.getLogger("app.services.watcher")
 
 
@@ -39,7 +41,9 @@ class Setup:
         self.stats.start()
         self._handler = FailureCounter(self.stats)
         logging.getLogger("app").addHandler(self._handler)
-        self.report = DailyReport(self.stats, self.email, service="alerts", destinations=DESTINATIONS, clock=self.clock)
+        self.report = DailyReport(
+            self.stats, self.email, service="alerts", destinations=DESTINATIONS, sources=SOURCES, clock=self.clock
+        )
 
     def close(self) -> None:
         if self._handler is not None:
@@ -315,7 +319,9 @@ async def test_the_same_day_gives_the_same_message_and_another_service_another_k
     messages: list[Message] = []
     for service in ("alerts", "alerts", "alert-surprise"):
         email = FakeNotifier("email")
-        report = DailyReport(worker.stats, email, service=service, destinations=DESTINATIONS, clock=worker.clock)
+        report = DailyReport(
+            worker.stats, email, service=service, destinations=DESTINATIONS, sources=SOURCES, clock=worker.clock
+        )
         messages.append(report.message(*next(iter(worker.stats.days.items()))))
 
     assert messages[0] == messages[1]
@@ -330,7 +336,17 @@ async def test_the_pdf_takes_many_long_jobs_and_failures(worker: Setup) -> None:
         logger.warning("Channel %s unavailable: %s", f"kind{number}", "x" * 900)
     day, counts = next(iter(worker.stats.days.items()))
 
-    assert render_report(day, counts, "alerts", DESTINATIONS).startswith(b"%PDF")
+    assert render_report(day, counts, "alerts", DESTINATIONS, SOURCES).startswith(b"%PDF")
+
+
+async def test_a_source_that_is_off_is_left_out_unless_it_sent_a_job_that_day(worker: Setup) -> None:
+    """BR-025. It may have been turned off in the middle of the day, after sending."""
+    await _deliver(worker.stats, 1)  # from LinkedIn
+    _, counts = next(iter(worker.stats.days.items()))
+
+    assert source_rows(counts, ["linkedin", "gupy"]) == [("LinkedIn", 1), ("Gupy", 0)]
+    assert source_rows(counts, ["gupy"]) == [("LinkedIn", 1), ("Gupy", 0)]
+    assert source_rows(counts, ["linkedin"]) == [("LinkedIn", 1)]
 
 
 # --- the variable ---

@@ -62,8 +62,8 @@ async def run(settings: Settings, profile: Profile) -> None:
         report = build_report(settings, client)  # before the state is read: a broken file is a failure to report
         store = SeenStore(Path(settings.state_file) if settings.state_file else None)
         store.load()
-        sources, gupy = build_sources(client)
-        assessor, tailor = build_ai(client, settings, profile, gupy.find_same)
+        sources, gupy = build_sources(client, settings.sources)
+        assessor, tailor = build_ai(client, settings, profile, gupy.find_same if gupy else None)
         watchdog = Watchdog(stall_after(settings.poll_interval_seconds))
         watcher = Watcher(
             sources=sources,

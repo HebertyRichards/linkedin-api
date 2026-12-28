@@ -1,7 +1,10 @@
+from typing import get_args
+
 import pytest
 from pydantic import ValidationError
 
 from app.config.settings import get_settings
+from app.schemas.job import Source
 from tests.helpers import FALLBACK, TELEGRAM, TELEGRAM_TOKEN, WHATSAPP, make_settings
 
 
@@ -95,6 +98,29 @@ def test_workplace_states_are_codes_and_something_is_wanted() -> None:
         make_settings(workplace_hybrid_in="Sao Paulo")
     with pytest.raises(ValidationError, match="no workplace is wanted"):
         make_settings(workplace_remote=False, workplace_hybrid_in="", workplace_onsite_in="")
+
+
+def test_every_source_is_on_until_its_own_variable_says_false() -> None:
+    every = list(get_args(Source))
+    assert make_settings().sources == every
+    for name in every:  # a new source without its variable fails here
+        assert make_settings(**{f"source_{name}": "false"}).sources == [other for other in every if other != name]
+
+
+def test_with_every_source_off_the_boot_stops() -> None:
+    off: dict[str, object] = {f"source_{name}": False for name in get_args(Source)}
+    with pytest.raises(ValidationError, match="no source is on") as error:
+        make_settings(**off)
+    assert all(name.upper() in str(error.value) for name in off)
+
+
+@pytest.mark.parametrize("value", ["", "desligada"])
+def test_a_source_that_is_neither_on_nor_off_stops_the_boot(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    for name, required in {"JOB_KEYWORDS": "python", "JOB_LOCATION": "Brazil", "SOURCE_GUPY": value}.items():
+        monkeypatch.setenv(name, required)
+    with pytest.raises(RuntimeError, match="SOURCE_GUPY: ") as error:
+        get_settings()
+    assert "desligada" not in str(error.value)
 
 
 def test_reveals_bug_a_sender_with_a_display_name_was_refused_at_boot() -> None:

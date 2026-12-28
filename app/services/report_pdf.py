@@ -2,11 +2,11 @@
 a repeat instead of refusing it."""
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import date
 
 from app.config.settings import Channel
-from app.schemas.job import SOURCE_LABELS
+from app.schemas.job import SOURCE_LABELS, Source
 from app.services.resume_pdf import latin1, new_pdf
 from app.state.daily_stats import LOCAL, DayCounts
 from app.utils.templates import render
@@ -55,6 +55,15 @@ def job_rows(counts: DayCounts) -> list[tuple[str, str, str, str, str]]:
     ]
 
 
+def source_rows(counts: DayCounts, enabled: Collection[Source]) -> list[tuple[str, int]]:
+    """Jobs sent by each source. One that is off (BR-025) shows only if it sent a job before it was turned off."""
+    return [
+        (label, counts.sources[name])
+        for name, label in SOURCE_LABELS.items()
+        if name in enabled or counts.sources[name]
+    ]
+
+
 def summary_lines(counts: DayCounts) -> list[str]:
     since = counts.since.astimezone(LOCAL).strftime("%H:%M")
     return [
@@ -67,7 +76,9 @@ def summary_lines(counts: DayCounts) -> list[str]:
     ]
 
 
-def render_report(day: date, counts: DayCounts, service: str, destinations: Mapping[Channel, str]) -> bytes:
+def render_report(
+    day: date, counts: DayCounts, service: str, destinations: Mapping[Channel, str], sources: Collection[Source]
+) -> bytes:
     """`destinations`: each configured channel and its masked address ("" when there is nothing to show)."""
     html = render(
         "daily_report_pdf.html",
@@ -78,7 +89,7 @@ def render_report(day: date, counts: DayCounts, service: str, destinations: Mapp
             (CHANNEL_LABELS[name], address or "-", counts.channels.get(name, 0))
             for name, address in destinations.items()
         ],
-        sources=[(label, counts.sources[name]) for name, label in SOURCE_LABELS.items()],
+        sources=source_rows(counts, sources),
         jobs=job_rows(counts),
         failures=failure_rows(counts),
     )

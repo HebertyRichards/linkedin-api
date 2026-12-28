@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.schemas.job import Source
 from app.services.workplace import ANYWHERE, STATES, WorkplaceFilter
 
 Channel = Literal["email", "whatsapp", "telegram"]
@@ -44,6 +45,12 @@ class Settings(BaseSettings):
     workplace_remote: bool = Field(default=True)
     workplace_hybrid_in: str = Field(default=ANYWHERE)
     workplace_onsite_in: str = Field(default="")
+    # BR-025: which sources are read. On unless the variable says false.
+    source_linkedin: bool = Field(default=True)
+    source_gupy: bool = Field(default=True)
+    source_remotar: bool = Field(default=True)
+    source_himalayas: bool = Field(default=True)
+    source_workable: bool = Field(default=True)
 
     resend_api_key: SecretStr = Field(default=SecretStr(""))
     email_to: str = Field(default="")
@@ -174,6 +181,11 @@ class Settings(BaseSettings):
         }
         if not (self.workplace_remote or self.workplace_hybrid_in or self.workplace_onsite_in):
             raise ValueError("no workplace is wanted: set WORKPLACE_REMOTE, WORKPLACE_HYBRID_IN or WORKPLACE_ONSITE_IN")
+        if not self.sources:
+            raise ValueError(
+                "no source is on: set SOURCE_LINKEDIN, SOURCE_GUPY, SOURCE_REMOTAR, SOURCE_HIMALAYAS or "
+                "SOURCE_WORKABLE to true"
+            )
         resume_sources = sum(map(bool, (self.resume_file, self.resume_yaml.get_secret_value())))
         if resume_sources > 1:
             raise ValueError("set RESUME_FILE or RESUME_YAML, not both")
@@ -203,6 +215,18 @@ class Settings(BaseSettings):
     @property
     def searches(self) -> list[str]:
         return self.job_keywords.split(",")
+
+    @property
+    def sources(self) -> list[Source]:
+        """The sources that are read (BR-025)."""
+        switches: dict[Source, bool] = {
+            "linkedin": self.source_linkedin,
+            "gupy": self.source_gupy,
+            "remotar": self.source_remotar,
+            "himalayas": self.source_himalayas,
+            "workable": self.source_workable,
+        }
+        return [name for name, on in switches.items() if on]
 
     @property
     def channels(self) -> list[Channel]:

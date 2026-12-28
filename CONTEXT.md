@@ -131,7 +131,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   em `app/sources/gupy_portal.py`; `ResumeTailor.tailor` em `app/services/tailor.py`; `_resume_lines` em
   `app/services/messages.py`.
 - **Exceptions:** vaga confidencial, ou com título ou empresa escritos de outro jeito na Gupy, não é reconhecida e sai
-  com o PDF.
+  com o PDF. Com a Gupy desligada (BR-025), nenhuma é procurada.
 
 ### BR-010: O contato nunca vai para a IA
 
@@ -165,12 +165,26 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-011: A mesma busca em todas as fontes
 
 - **Rule:** `JOB_KEYWORDS` tem até 3 buscas na sintaxe do LinkedIn. Nas fontes que não entendem OR, cada alternativa
-  vira uma requisição; os termos NOT são aplicados no título pelo worker, em todas as fontes. Toda fonte é lida em
-  todo ciclo, ao mesmo tempo; dentro de uma fonte, as buscas seguem uma por vez, espaçadas.
+  vira uma requisição; os termos NOT são aplicados no título pelo worker, em todas as fontes. Toda fonte ligada
+  (BR-025) é lida em todo ciclo, ao mesmo tempo; dentro de uma fonte, as buscas seguem uma por vez, espaçadas.
 - **Why:** uma busca só para configurar, e uma fonte lenta ou bloqueada não segura as outras.
 - **Enforced in:** `MAX_SEARCHES` em `app/config/settings.py`; `app/utils/search_query.py`;
   `TermSearchSource.fetch_recent` em `app/sources/base.py`; `Watcher._read_sources` em `app/services/watcher.py`.
 - **Exceptions:** none
+
+### BR-025: Quem usa escolhe as fontes
+
+- **Rule:** cada fonte tem uma variável `SOURCE_<NOME>` (`SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`,
+  `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`). Sem a variável, a fonte fica ligada. Com `false`, ela não recebe requisição
+  nenhuma: nem no ciclo, nem no resumo, nem no `/vagas`, e não gera aviso de fonte caída. Com a Gupy desligada, a
+  consulta do BR-022 também não é feita, e a vaga do LinkedIn sai com o PDF. Pelo menos uma fonte precisa ficar ligada,
+  senão o boot para. Valor vazio ou que não é verdadeiro nem falso também para o boot, com o nome da variável.
+- **Why:** nem toda fonte serve a todo currículo, e cada uma gasta notas da IA. Ligada por padrão, uma instalação que
+  não mexe em nada continua lendo todas. Parar no valor errado evita achar que uma fonte foi desligada sem ter sido.
+- **Enforced in:** `Settings.sources` e `Settings._channels_complete` em `app/config/settings.py`; `build_sources` em
+  `app/sources/factory.py`; `source_rows` em `app/services/report_pdf.py`.
+- **Exceptions:** uma variável com o nome escrito errado é ignorada, e a fonte continua ligada: a linha `Watching` do
+  log, no boot, lista as fontes lidas.
 
 ### BR-012: O local da busca
 
@@ -297,6 +311,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   a última hora e um exemplo). Vazia, nada disso existe: nem contagem, nem arquivo, nem envio.
   - vaga conta quando um canal a aceitou; a cópia por email conta no canal, e não no total;
   - dia sem vaga nem falha também gera relatório, com zeros;
+  - fonte desligada (BR-025) só aparece no dia em que ainda enviou vaga;
   - envio que falha é repetido a cada hora, por até 7 dias; um relatório perdido nunca segura o aviso de vaga;
   - título, empresa e motivo ficam guardados só até o relatório do dia sair;
   - com `STATE_FILE`, a contagem fica em `daily-report.json`, na mesma pasta, e passa por deploy e queda; um dia que
@@ -345,7 +360,7 @@ Um dos termos de `JOB_KEYWORDS`, com OR e NOT.
 _Avoid_: filtro, query
 
 **Ciclo**:
-Uma leitura das vagas novas em todas as fontes, a cada `POLL_INTERVAL_SECONDS`: a última hora, ou mais para a busca que
+Uma leitura das vagas novas em todas as fontes ligadas, a cada `POLL_INTERVAL_SECONDS`: a última hora, ou mais para a busca que
 ficou para trás (BR-024).
 _Avoid_: rodada (é a parte de um resumo)
 

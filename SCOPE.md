@@ -13,7 +13,7 @@ Quem usa lê o aviso e se candidata por conta própria.
 ## Dentro do escopo
 
 - **Ler vagas** de fontes públicas, sem chave, login nem cookie: LinkedIn (busca `jobs-guest`), Gupy, Remotar,
-  Himalayas e Workable (ADR 0002, ADR 0007).
+  Himalayas e Workable (ADR 0002, ADR 0007). Quem usa desliga as que não quer por variável (CONTEXT.md, BR-025).
 - **Dar nota** de 0 a 100 a cada vaga nova com uma IA, e descartar as que não valem o aviso (ADR 0012).
 - **Ajustar o currículo** à vaga: PDF para as fontes que pedem arquivo, texto dos campos para a Gupy (ADR 0008),
   inclusive na vaga do LinkedIn que se candidata lá (ADR 0013).
@@ -82,7 +82,9 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Com `STATE_FILE`, um restart não reenvia vaga já avisada, e a busca que estava atrasada continua a se recuperar.
 - **Fontes**
   - Cada vaga mostra a fonte no fim da linha, e o link abre a vaga certa.
-  - Todas as fontes são lidas em todo ciclo, ao mesmo tempo; com o LinkedIn cheio de vagas, o resumo e o `/vagas`
+  - Sem nenhuma variável `SOURCE_*`, as cinco fontes são lidas. Com uma em `false`, ela não recebe requisição no ciclo,
+    no resumo nem no `/vagas`; com todas em `false`, o worker encerra com erro no boot.
+  - Todas as fontes ligadas são lidas em todo ciclo, ao mesmo tempo; com o LinkedIn cheio de vagas, o resumo e o `/vagas`
     ainda trazem as das outras.
   - Uma fonte que bloqueia no meio ainda tem todas as buscas lidas em poucos ciclos, e a vaga publicada durante o
     bloqueio chega quando a busca volta (até 24 horas).
