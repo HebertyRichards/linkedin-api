@@ -14,14 +14,14 @@ from app.channels.base import Attachment
 from app.schemas.job import Assessment, Job, JobDetails
 from app.schemas.resume import Contact, Highlight, Resume, TailoredResume
 from app.services.assessor import job_text, technologies, technology_names
-from app.services.gupy_text import gupy_resume, gupy_text
+from app.services.form_text import FORMS, Form
 from app.services.llm import ChatModel
 from app.services.resume_pdf import LABEL_KEYS, LABELS, MAX_LABEL, labels_for, printable, render_pdf
 
 logger = logging.getLogger(__name__)
 
-# Only a job scored this or more goes out (any channel), with a resume tailored to it attached as a PDF (a Gupy
-# job: as the text of its form fields).
+# Only a job scored this or more goes out (any channel), with a resume tailored to it attached as a PDF (a job of
+# `FORMS`, such as Gupy's: as the text of its form fields).
 MIN_SCORE = 50
 _MAX_PER_EXPERIENCE = 6
 _MAX_SUMMARY = 600
@@ -141,12 +141,13 @@ class TranslationReply(BaseModel):
 
 @dataclass(frozen=True)
 class TailoredFile:
-    resume: TailoredResume  # what the file holds (for Gupy: only what its ranking reads), translated or not
-    attachment: Attachment  # the PDF; for a Gupy job, the text to type into its form fields instead
+    resume: TailoredResume  # what the file holds (for a form: only what its fields take), translated or not
+    attachment: Attachment  # the PDF, or the text to type into the fields of `form`
     assessment: Assessment | None = None  # the job scored against this resume; None: not scored (LLM down)
     standard: bool = False  # BR-006: the tailored one scored below the base, so this holds the base resume
     translated_to: str | None = None  # ADR 0011: the job's language, when the file was translated to it
     untranslated: bool = False  # a translation was due and failed: the file is in the resume's language
+    form: Form | None = None  # where the text is typed; None: the attachment is the PDF
     on_gupy: Job | None = None  # BR-022: a LinkedIn job, as Gupy lists it: that is where to apply
 
 
@@ -415,14 +416,14 @@ class ResumeTailor:
             return None
         known = self._resume.prompt_text(self._today())
         on_gupy = await self._find_on_gupy(job) if self._find_on_gupy and details.external_apply else None
-        gupy = job.source == "gupy" or on_gupy is not None
-        tailored = self._content(gupy, build_tailored(self._resume, choice, details.description, known, job.title))
+        form = FORMS.get("gupy" if on_gupy else job.source)
+        tailored = self._content(form, build_tailored(self._resume, choice, details.description, known, job.title))
         scored = await self._score(job, details, _as_resume(self._resume, tailored)) if self._score else None
         standard = base is not None and scored is not None and scored.score < base.score
         if standard:
             logger.info("Tailored resume of %s scored below the base one: the base resume goes", job.key)
             tailored = self._content(
-                gupy, build_tailored(self._resume, _STANDARD, details.description, known, job.title)
+                form, build_tailored(self._resume, _STANDARD, details.description, known, job.title)
             )
             scored = None
         # Last step: a translation says the same as the original, so the scores above hold for it too.
@@ -431,7 +432,7 @@ class ResumeTailor:
         result = await self._translated(job, details, tailored, target) if target and target != language else None
         if result is not None:
             resume, tailored, language, labels = result
-        attachment = await self._attachment(job, gupy, resume, tailored, language, labels)
+        attachment = await self._attachment(job, form, resume, tailored, language, labels)
         if attachment is None:
             return None
         file = TailoredFile(
@@ -441,6 +442,7 @@ class ResumeTailor:
             standard=standard,
             translated_to=language if result is not None else None,
             untranslated=bool(target and target != self._resume.idioma and result is None),
+            form=form,
             on_gupy=on_gupy,
         )
         if len(self._cache) >= _CACHE_SIZE:
@@ -448,9 +450,9 @@ class ResumeTailor:
         self._cache[job.key] = file
         return file
 
-    def _content(self, gupy: bool, tailored: TailoredResume) -> TailoredResume:
-        # Gupy takes no file: its ranking reads only the typed fields, so the job gets their text, no PDF.
-        return gupy_resume(self._resume, tailored) if gupy else tailored
+    def _content(self, form: Form | None, tailored: TailoredResume) -> TailoredResume:
+        # A form's site reads the typed fields, not a file, so the job gets their text and no PDF.
+        return form.content(self._resume, tailored) if form else tailored
 
     async def _translated(
         self, job: Job, details: JobDetails, tailored: TailoredResume, target: str
@@ -487,14 +489,20 @@ class ResumeTailor:
         return None
 
     async def _attachment(
-        self, job: Job, gupy: bool, resume: Resume, tailored: TailoredResume, language: str, labels: Mapping[str, str]
+        self,
+        job: Job,
+        form: Form | None,
+        resume: Resume,
+        tailored: TailoredResume,
+        language: str,
+        labels: Mapping[str, str],
     ) -> Attachment | None:
         try:
-            if gupy:
+            if form:
                 return Attachment(
-                    filename=_filename(job, "Gupy", "txt"),
-                    content=gupy_text(resume, tailored, _label(job)).encode(),
-                    label=f"Texto para colar na Gupy: {job.title}",
+                    filename=_filename(job, form.file_prefix, "txt"),
+                    content=form.text(resume, tailored, _label(job)).encode(),
+                    label=f"Texto para colar {form.where}: {job.title}",
                     media_type="text/plain",
                 )
             pdf = await asyncio.to_thread(

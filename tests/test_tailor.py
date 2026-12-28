@@ -7,7 +7,7 @@ import pytest
 
 from app.schemas.job import Assessment, Job, JobDetails
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
-from app.services.gupy_text import MAX_SKILLS, gupy_text
+from app.services.form_text import MAX_SKILLS, gupy_text, solides_text
 from app.services.messages import job_message
 from app.services.resume_pdf import LABELS, latin1, render_pdf
 from app.services.tailor import (
@@ -246,6 +246,68 @@ async def test_a_gupy_job_gets_only_the_text_to_paste_and_no_pdf(resume: Resume,
     assert [a.filename for a in message.attachments] == ["Gupy-Acme.txt"]
     assert "Texto para colar na Gupy em anexo: Gupy-Acme.txt" in message.text
     assert "Currículo ajustado" not in message.text and "Resumo:" not in message.text
+
+
+def solides_job() -> Job:
+    return Job(id="971167", title="Pessoa de Dados", company="Acme", source="solides")
+
+
+def test_solides_text_has_every_field_of_the_profile_and_asks_for_what_the_resume_lacks(resume: Resume) -> None:
+    text = solides_text(resume, tailored(resume), "Currículo para: Pessoa de Dados · Acme")
+    titles = ["EXPERIÊNCIA", "FORMAÇÃO", "HABILIDADES", "IDIOMAS", "SOBRE MIM"]
+    assert [
+        block.split(" (")[0] for block in text.rstrip("\n").split("\n\n") if block.split(" (")[0] in titles
+    ] == titles
+
+    # The same experience items as on Gupy, with the same honest labels.
+    gupy = gupy_text(resume, tailored(resume), "x")
+    experience = text.split("EXPERIÊNCIA\n\n")[1].split("\n\nFORMAÇÃO")[0]
+    assert experience == gupy.split("EXPERIÊNCIA\n\n")[1].split("\n\nHABILIDADES")[0]
+    assert "Projeto próprio: Painel do Clima" in experience
+
+    course = resume.formacao[0]
+    assert f"Grau: (preencha)\nCurso: {course.curso}\nInstituição: {course.instituicao}" in text
+    assert f"Período: {course.periodo} ({course.status})" in text
+    assert "preencha o nível de cada uma" in text
+    assert "\n".join(resume.idiomas) in text
+    assert text.endswith("Engenheira de dados com Go e Kafka.\n")  # the tailored summary, which Gupy has no field for
+
+
+def test_solides_text_keeps_every_skill(resume: Resume) -> None:
+    many = tailored(resume).model_copy(update={"habilidades": [f"S{n}" for n in range(40)]})
+
+    assert ", ".join(many.habilidades) in solides_text(resume, many, "x")
+
+
+async def test_a_solides_job_gets_only_the_text_of_its_fields_and_no_pdf(resume: Resume, contact: Contact) -> None:
+    seen: list[Resume] = []
+
+    async def score(job: Job, details: JobDetails, scored: Resume) -> Assessment | None:
+        seen.append(scored)
+        return assessment(68)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = choice().model_dump_json()
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        file = await ResumeTailor(chat, resume, contact, today=lambda: TODAY, score=score).tailor(
+            solides_job(), DETAILS
+        )
+
+    assert file is not None
+    assert (file.attachment.filename, file.attachment.media_type) == ("Solides-Acme.txt", "text/plain")
+    text = file.attachment.content.decode()
+    for private in ("Ana Exemplo", "00000-0000", "ana@example.com"):
+        assert private not in text
+    # The second score reads what goes in the fields: every project, and the summary.
+    assert [p.id for p in seen[0].projetos] == ["clima", "horta", "feira"] and seen[0].resumo
+    message = job_message([solides_job()], tailored={solides_job().key: file})
+    assert "Texto para colar na Sólides em anexo: Solides-Acme.txt" in message.text
+    assert "Gupy" not in message.text and "Currículo ajustado" not in message.text
+    standard = job_message([solides_job()], tailored={solides_job().key: replace(file, standard=True)})
+    assert "Texto padrão para colar na Sólides em anexo" in standard.text
 
 
 @pytest.mark.parametrize("found", [True, False], ids=["on-gupy", "not-found"])

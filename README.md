@@ -1,7 +1,7 @@
 # linkedin-api
 
-Um worker pequeno que acompanha buscas de vagas no **LinkedIn**, na **Gupy**, no **Remotar**, no **Himalayas** e no
-**Workable** e avisa por **email (Resend)**, **WhatsApp (Evolution API)** ou **Telegram (Bot API)** quando aparece uma
+Um worker pequeno que acompanha buscas de vagas no **LinkedIn**, na **Gupy**, no **Remotar**, no **Himalayas**, no
+**Workable** e na **Sólides** e avisa por **email (Resend)**, **WhatsApp (Evolution API)** ou **Telegram (Bot API)** quando aparece uma
 vaga nova que combina com o seu currículo, com candidatura simplificada ou não. Cada vaga do aviso termina com a fonte
 dela, que é onde você se candidata. Pelo menos um canal configurado precisa aceitar cada aviso; os outros são a reserva.
 
@@ -14,8 +14,9 @@ Ele não se candidata por você e não precisa de banco de dados.
 > responde 429. Nunca use com uma sessão logada.
 >
 > As outras fontes são lidas do mesmo jeito, sem chave, sem login e sem cookies: a página pública de busca da Gupy
-> (`portal.gupy.io`, pelo JSON embutido nela), o JSON dos sites do Remotar e do Workable (não documentado) e a API
-> pública do Himalayas (documentada). Qualquer uma pode mudar sem aviso, e o risco com os termos de uso é do mesmo tipo.
+> (`portal.gupy.io`, pelo JSON embutido nela), o JSON dos sites do Remotar e do Workable (não documentado), a API
+> pública do Himalayas (documentada) e o [servidor MCP](https://solides.com.br/lp/mcp-solides-vagas/) que a Sólides
+> oferece para buscar vagas. Qualquer uma pode mudar sem aviso, e o risco com os termos de uso é do mesmo tipo.
 > Cada fonte é lida uma vez por ciclo (`POLL_INTERVAL_SECONDS`, 30 min por padrão), todas ao mesmo tempo.
 
 ## Tecnologias
@@ -33,7 +34,7 @@ Ele não se candidata por você e não precisa de banco de dados.
 
 ## Como funciona
 
-"Todas as fontes" são as ligadas; por padrão, as cinco ([Escolher as plataformas](#escolher-as-plataformas)).
+"Todas as fontes" são as ligadas; por padrão, as seis ([Escolher as plataformas](#escolher-as-plataformas)).
 
 ```
 no boot (antes do primeiro ciclo) e a cada 6 horas: resumo
@@ -45,8 +46,9 @@ no boot (antes do primeiro ciclo) e a cada 6 horas: resumo
 
 a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada; dentro da fonte, uma busca por vez)
   LinkedIn: para cada busca (máximo 3), vagas publicadas na última hora (f_TPR=r3600), até 3 páginas
-  Gupy, Remotar, Himalayas, Workable: cada alternativa do OR é uma requisição (página 1, com 2 s de
-    intervalo), vagas publicadas na última hora; as aspas são retiradas
+  Gupy, Remotar, Himalayas, Workable, Sólides: cada alternativa do OR é uma requisição (página 1, com 2 s de
+    intervalo), vagas publicadas na última hora (na Sólides, que só informa o dia, desde a véspera); as aspas são
+    retiradas
   um bloqueio encerra a leitura da fonte, e a próxima começa pela busca que ficou para trás; ela lê desde a sua
     última leitura (até 24 horas), então recupera as vagas publicadas durante o bloqueio
   título com um termo do NOT é descartado; nova = chave da vaga (fonte:id) ainda não vista
@@ -61,9 +63,10 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   poupa a cota grátis do Resend (100 emails por dia) e evita que o WhatsApp pareça envio em massa.
 - **Os links são montados a partir do id da vaga** (`https://www.linkedin.com/jobs/view/<id>/`), nunca copiados da
   página. O link da Gupy é `https://<empresa>.gupy.io/job/<token>`: o token sai do id, e só o subdomínio da empresa vem
-  da página, aceito apenas como um rótulo de DNS único dentro de `gupy.io`. Os do Remotar, do Himalayas e do Workable
-  são montados do mesmo jeito, com um id de formato conferido (`remotar.com.br/job/<n>`,
-  `himalayas.app/companies/<empresa>/jobs/<slug>`, `jobs.workable.com/view/<codigo>`).
+  da página, aceito apenas como um rótulo de DNS único dentro de `gupy.io`. Os do Remotar, do Himalayas, do
+  Workable e da Sólides são montados do mesmo jeito, com um id de formato conferido (`remotar.com.br/job/<n>`,
+  `himalayas.app/companies/<empresa>/jobs/<slug>`, `jobs.workable.com/view/<codigo>`,
+  `vagas.solides.com.br/vaga/<n>`).
 - **"Entregue" quer dizer que o provedor aceitou a mensagem** (um 2xx do Resend, da Evolution ou do Telegram). Se o
   canal principal der timeout depois de enviar e a reserva também funcionar, o aviso chega duas vezes. É o custo de
   garantir "pelo menos uma vez".
@@ -79,7 +82,8 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   principais destaques, projetos). A IA só escolhe e ordena o que o YAML do currículo já tem e reescreve o resumo; o
   código confere cada escolha e descarta um resumo que cite tecnologia ou senioridade que o currículo não tem. O
   Telegram recebe o PDF logo depois do texto; o WhatsApp recebe só o texto. Vaga da Gupy recebe, no lugar do PDF, um
-  arquivo de texto para colar nos campos da Gupy.
+  arquivo de texto para colar nos campos da Gupy; a da Sólides, um com os campos do perfil de lá. O que o currículo não
+  tem (grau da formação, nível de cada habilidade) sai como "preencha".
 - **Vaga do LinkedIn com candidatura na Gupy também recebe esse texto,** mais o link e o local da Gupy. O LinkedIn
   esconde o destino atrás do login; por isso, uma vaga com nota 50+ e candidatura externa é procurada na busca pública
   da Gupy por título e empresa (uma requisição). Se não achar, ou se a Gupy estiver fora, ela vai com o PDF. Veja o
@@ -91,7 +95,7 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
 - **Se uma fonte falhar por 1 hora seguida,** você recebe um único aviso com o nome dela, no `ADMIN_EMAIL_TO` se ele
   estiver preenchido, ou nos canais das vagas. Ele não se repete até a fonte voltar. Falha é um erro, um bloqueio ou uma
   página que o worker não reconhece mais (o HTML ou o JSON mudou, ou veio uma página de desafio). Uma resposta da Gupy,
-  do Remotar, do Himalayas ou do Workable em que nenhuma vaga é reconhecida é falha, e não "0 vagas".
+  do Remotar, do Himalayas, do Workable ou da Sólides em que nenhuma vaga é reconhecida é falha, e não "0 vagas".
 - **Um ciclo escreve uma linha no log** (`Cycle done: 2 of 2 search(es) answered, 1 new job(s)`) só quando achou vaga
   nova ou uma busca falhou; um ciclo sem novidade sai em `DEBUG`. A linha `Digest done`, a cada 6 horas, mostra que o
   worker está vivo. Um bloqueio (429) para a leitura daquela fonte ali mesmo, com um aviso só. Os logs vão para
@@ -106,11 +110,11 @@ nunca mostra os valores.
 | Variável | Obrigatória | Padrão | O que é |
 |---|---|---|---|
 | `JOB_KEYWORDS` | sim | — | Até 3 buscas, separadas por vírgula: `python, typescript`, na sintaxe do LinkedIn (`(a OR b) NOT senior`). Teste cada termo antes na busca do LinkedIn: um termo que ele não reconhece é ignorado, e a busca devolve vaga de qualquer área. As outras fontes recebem o mesmo valor: cada alternativa do OR é uma requisição, as aspas são retiradas, e o worker aplica os termos do NOT no título |
-| `JOB_LOCATION` | sim | — | Nome em **inglês**, como o LinkedIn escreve: `Brazil`, `São Paulo`. `Brasil` é ignorado pelo LinkedIn e devolve vagas dos EUA. Na Gupy ficam só as vagas cuja cidade, estado ou país é o informado (ela tem vagas fora do Brasil também). Remotar, Himalayas e Workable ignoram este valor: são fixos no Brasil |
+| `JOB_LOCATION` | sim | — | Nome em **inglês**, como o LinkedIn escreve: `Brazil`, `São Paulo`. `Brasil` é ignorado pelo LinkedIn e devolve vagas dos EUA. Na Gupy e na Sólides ficam só as vagas cuja cidade, estado ou país é o informado (a Gupy tem vagas fora do Brasil também). Remotar, Himalayas e Workable ignoram este valor: são fixos no Brasil |
 | `WORKPLACE_REMOTE` | não | `true` | `true` aceita vaga remota, de qualquer lugar |
 | `WORKPLACE_HYBRID_IN` | não | `BR` | Onde aceitar vaga híbrida: siglas dos estados separadas por vírgula (`SP,RJ`), `BR` para qualquer lugar do Brasil ou vazio para nunca |
 | `WORKPLACE_ONSITE_IN` | não | vazio (nunca) | O mesmo para vaga presencial. Vaga híbrida ou presencial cujo estado não dá para ler é descartada; vaga em que a IA não achou o modelo de trabalho passa. Pelo menos um dos três modelos precisa ser aceito, senão o boot para |
-| `SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`, `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE` | não | `true` | Uma por plataforma: sem a variável, ela é lida; `false` desliga. Veja [Escolher as plataformas](#escolher-as-plataformas) |
+| `SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`, `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`, `SOURCE_SOLIDES` | não | `true` | Uma por plataforma: sem a variável, ela é lida; `false` desliga. Veja [Escolher as plataformas](#escolher-as-plataformas) |
 | `RESEND_API_KEY` | email | — | Chave de API do Resend |
 | `EMAIL_TO` | email | — | Quem recebe o email |
 | `EMAIL_FROM` | não | `onboarding@resend.dev` | Remetente: `alerts@your-domain.com` ou `Alerts <alerts@your-domain.com>` |
@@ -191,10 +195,10 @@ um momento; o worker espera 30 s e lê de novo. Se o token vazar, mande `/revoke
 
 ### Escolher as plataformas
 
-As cinco plataformas vêm ligadas. Para desligar uma, crie a variável dela com `false` (por exemplo `SOURCE_REMOTAR=false`)
+As seis plataformas vêm ligadas. Para desligar uma, crie a variável dela com `false` (por exemplo `SOURCE_REMOTAR=false`)
 e publique de novo: ela não recebe mais nenhuma requisição, nem no ciclo, nem no resumo, nem no `/vagas`.
 
-- **Para religar, apague a variável ou ponha `true`.** Em branco, o worker para no boot com o nome dela. As cinco em
+- **Para religar, apague a variável ou ponha `true`.** Em branco, o worker para no boot com o nome dela. As seis em
   `false` também param o boot.
 - **Confira o nome:** uma variável escrita errado é ignorada, e a plataforma continua ligada. A linha
   `Watching ... on linkedin, gupy, ...` do log, no boot, mostra quais estão sendo lidas.
@@ -344,7 +348,7 @@ mais gera um aviso. Para parar, Ctrl+C.
 | Dependência | Circuit breaker | Novas tentativas |
 |---|---|---|
 | Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 429/999. Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
-| Busca da Gupy, do Remotar, do Himalayas e do Workable | Igual ao do LinkedIn, abrindo na hora com 403/429; um breaker para cada | Nenhuma; o próximo ciclo é a nova tentativa |
+| Busca da Gupy, do Remotar, do Himalayas, do Workable e da Sólides | Igual ao do LinkedIn, abrindo na hora com 403/429; um breaker para cada | Nenhuma; o próximo ciclo é a nova tentativa. Na Sólides, uma sessão expirada é reaberta uma vez |
 | Resend | Abre depois de 5 falhas, por 60 s | 3 tentativas em erro de rede, 429 e 5xx. A `Idempotency-Key` deixa repetir sem risco de duplicar |
 | Evolution | Abre depois de 5 falhas, por 30 s | 3 tentativas, só quando a requisição não chegou a sair (erro de conexão) ou em 5xx. Timeout de leitura nunca é repetido, porque a mensagem pode ter ido |
 | Telegram | Abre depois de 5 falhas, por 30 s | Igual à Evolution, mais o 429 com `retry_after` de até 30 s. Espera maior passa o aviso para o próximo canal |
@@ -375,7 +379,8 @@ parte repetida no Telegram é melhor que uma vaga ou um currículo perdido.
 - **Limites conhecidos das outras fontes:** a mesma vaga publicada em duas fontes chega duas vezes (de propósito, não há
   deduplicação por título e empresa). As vagas do Remotar republicadas da Gupy são puladas. As páginas do Himalayas
   ficam atrás de uma verificação do Cloudflare: abrem no navegador, mas não em scripts. O Workable ordena por
-  relevância, então só a página 1 do último dia é lida. Mais fontes gastam mais notas por ciclo na cota da IA.
+  relevância, então só a página 1 do último dia é lida. Na Sólides, a vaga com letras no id é pulada: nem a página nem
+  a descrição dela abrem. Mais fontes gastam mais notas por ciclo na cota da IA.
 - **O arquivo de estado guarda só ids de vagas e datas.** Nada de título, empresa ou recrutador. O arquivo do relatório
   diário guarda título, empresa, nota e motivo das vagas enviadas até o relatório sair, e linhas de log já mascaradas.
 - **Busca de segredos:** o gitleaks roda no CI (`.github/workflows/ci.yml`) e como hook de pre-commit

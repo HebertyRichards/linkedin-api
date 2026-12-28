@@ -8,7 +8,8 @@ from datetime import date
 from app.config.settings import Channel
 from app.schemas.job import SOURCE_LABELS, Source
 from app.services.resume_pdf import latin1, new_pdf
-from app.state.daily_stats import LOCAL, DayCounts
+from app.state.daily_stats import DayCounts
+from app.utils.local_time import LOCAL
 from app.utils.templates import render
 
 CHANNEL_LABELS: dict[Channel, str] = {"email": "Email", "whatsapp": "WhatsApp", "telegram": "Telegram"}

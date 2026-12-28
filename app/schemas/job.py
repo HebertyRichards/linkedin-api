@@ -7,13 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.schemas.resume import LANGUAGE
 
-Source = Literal["linkedin", "gupy", "remotar", "himalayas", "workable"]
+Source = Literal["linkedin", "gupy", "remotar", "himalayas", "workable", "solides"]
 SOURCE_LABELS: dict[Source, str] = {
     "linkedin": "LinkedIn",
     "gupy": "Gupy",
     "remotar": "Remotar",
     "himalayas": "Himalayas",
     "workable": "Workable",
+    "solides": "Sólides",
 }
 _DIGITS = re.compile(r"\d{1,20}")
 # The id is all the link is built from, so each source's id has the exact shape of its link's variable part.
@@ -23,6 +24,7 @@ _ID_SHAPES: dict[Source, re.Pattern[str]] = {
     "remotar": _DIGITS,
     "himalayas": re.compile(r"[a-z0-9-]{1,100}/[a-z0-9-]{1,100}"),  # company slug / job slug
     "workable": re.compile(r"[A-Za-z0-9]{6,40}"),  # the short code of jobs.workable.com/view/<code>
+    "solides": _DIGITS,
 }
 
 MAX_TEXT = 200
@@ -77,6 +79,8 @@ class Job(BaseModel):
             return f"https://himalayas.app/companies/{company}/jobs/{slug}"
         if self.source == "workable":
             return f"https://jobs.workable.com/view/{self.id}"
+        if self.source == "solides":
+            return f"https://vagas.solides.com.br/vaga/{self.id}"
         return f"https://www.linkedin.com/jobs/view/{self.id}/"
 
 
