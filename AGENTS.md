@@ -24,7 +24,8 @@ their trade-offs: [docs/adr/](docs/adr/).
 6. **Source data is untrusted.** It crosses `schemas/job.py` before anything else. Links are rebuilt from the
    id, never copied. The one exception is Gupy's career subdomain, taken from the page only after it is
    validated as a single DNS label under `gupy.io`.
-7. **Never log in to LinkedIn and never send cookies.** No browser automation, no applying for jobs.
+7. **Never log in to LinkedIn and never send cookies.** No browser automation, no applying for jobs. The shared client
+   comes from `build_http_client()` (`app/utils/http_client.py`), which keeps no cookie: never create another one.
 8. **WhatsApp sends only to `WHATSAPP_TO`, Telegram only to `TELEGRAM_CHAT_ID`.** Nothing reads contacts,
    bot updates or replies to messages. The Telegram token sits in the request URL: never log a URL or `str()`
    of an httpx error.
@@ -58,7 +59,8 @@ app/
   state/daily_stats.py     # counts of each day for the daily report, and the log handler that counts failures
   templates/               # the look, one file each (ADR 0015): job_alert.html (email, Telegram, text) and
                            # daily_report_pdf.html; services hand them the texts ready, never HTML
-  utils/                   # templates (render), circuit_breaker, retry, mask, watchdog (exit 1 on a stalled loop),
+  utils/                   # templates (render), http_client (the shared client, no cookies), circuit_breaker, retry,
+                           # mask, watchdog (exit 1 on a stalled loop),
                            # search_query (NOT terms and OR alternatives of a search), html_text,
                            # place (JOB_LOCATION against a job's city and state), local_time (Brasilia time)
 tests/
