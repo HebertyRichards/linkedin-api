@@ -71,7 +71,7 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
 - **Boot**
   - Sem um canal completo, ou sem `LLM_API_KEY` e currículo, o worker encerra com erro listando só nomes de variáveis.
   - O primeiro ciclo de cada busca não envia nada (baseline).
-  - Nenhum resumo sai nas primeiras 6 horas depois do boot.
+  - O resumo sai no boot, antes do primeiro ciclo, e a vaga que ele não tratou continua valendo para os próximos.
 - **Nota e envio**
   - Vaga abaixo de 50, fora do modelo de trabalho escolhido (presencial, por padrão) ou encerrada não chega em canal
     nenhum.

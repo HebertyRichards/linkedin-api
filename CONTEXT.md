@@ -20,12 +20,16 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
     (`SP,RJ`) onde vaga híbrida ou presencial é aceita; `BR` é qualquer lugar do Brasil e vazio é nunca;
   - o estado vem do local da vaga (`Campinas, SP`, `São Paulo, São Paulo, Brazil`). Vaga híbrida ou presencial
     cujo estado não dá para ler (só `Brazil`) é descartada;
-  - vaga em que a IA não achou o modelo de trabalho (`unknown`) passa.
+  - vaga em que a IA não achou o modelo de trabalho (`unknown`) passa;
+  - a vaga encerrada é descartada antes de qualquer chamada à IA. Com a nota já guardada e sem currículo pronto, a página
+    é aberta de novo e vale a mesma regra. Na Sólides, que não informa a situação, encerrada é a vaga que o servidor não
+    encontra mais.
 - **Why:** o aviso tem que valer a candidatura; marcar a descartada evita gastar a cota da IA com ela de novo. O
   modelo de trabalho por estado deixa aceitar híbrido perto de casa e só remoto longe.
 - **Enforced in:** `MIN_SCORE` em `app/services/tailor.py`; `Watcher._assess` em `app/services/watcher.py`;
   `WorkplaceFilter` em `app/services/workplace.py`.
-- **Exceptions:** o `/vagas` lista qualquer nota (BR-015).
+- **Exceptions:** o `/vagas` lista qualquer nota (BR-015). A vaga com o currículo já pronto, que só espera um canal, não
+  tem a página aberta de novo: pode sair encerrada.
 
 ### BR-002: Vaga sem nota espera
 
@@ -47,11 +51,13 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### BR-004: A primeira leitura de uma busca é baseline
 
-- **Rule:** na primeira resposta de cada busca (`fonte|busca|local`), tudo o que veio é marcado como visto e nada é
-  enviado. Mudar a busca ou o local cria uma baseline nova.
-- **Why:** o que já estava publicado não é vaga nova, e daria nota a uma enxurrada de vagas de uma vez.
+- **Rule:** na primeira resposta de cada busca (`fonte|busca|local`), o ciclo não envia nada nem marca nada como visto:
+  o que veio e ainda não foi tratado fica para o próximo ciclo ou resumo. Mudar a busca ou o local cria uma baseline
+  nova.
+- **Why:** o que já estava publicado é do resumo do boot (BR-013), que acabou de gastar notas com ele. Marcar tudo como
+  visto perdia a vaga que esse resumo não alcançou, não pontuou ou não entregou.
 - **Enforced in:** `Watcher.cycle` em `app/services/watcher.py`; `SeenStore` em `app/state/seen_store.py`.
-- **Exceptions:** o resumo (BR-013) roda no boot antes da baseline e lê as vagas dos últimos 7 dias ainda não vistas.
+- **Exceptions:** none
 
 ### BR-005: Limites da nota
 
@@ -392,7 +398,7 @@ _Avoid_: resumo
 Uma linha de aviso ou erro no log do worker; o relatório diário junta as do mesmo tipo.
 
 **Baseline**:
-A primeira leitura de uma busca, que marca tudo como visto sem enviar.
+A primeira leitura de uma busca por um ciclo: não envia nem marca nada como visto.
 
 **Vista**:
 Vaga já tratada (enviada ou descartada); não volta em ciclo nem em resumo.

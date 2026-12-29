@@ -23,7 +23,14 @@ _CLIENT = {"name": "linkedin-api-job-alert", "version": "0.1"}
 # The server refuses a client that does not take both.
 _HEADERS = {**JSON_HEADERS, "Accept": "application/json, text/event-stream"}
 _PAGE_SIZE = 50  # the most it gives; the newest come first
+# The search brings only open jobs, and the details have no status: a job that left the board is just not found.
+_NOT_FOUND = "Vaga não encontrada"
+_REMOVED = JobDetails(description="Vaga removida da Sólides.", closed=True)
 _WORKPLACES = {"remoto": "Remoto", "hibrido": "Híbrido", "presencial": "Presencial"}
+
+
+class _JobNotFoundError(SourceUnavailableError):
+    """The server does not know the job (anymore)."""
 
 
 class _Item(BaseModel):
@@ -98,6 +105,8 @@ def _tool_answer(response: httpx.Response) -> object:
     content = result.get("content") if isinstance(result, dict) else None
     first = content[0] if isinstance(content, list) and content else None
     text = first.get("text") if isinstance(first, dict) else None
+    if isinstance(result, dict) and result.get("isError") and isinstance(text, str) and _NOT_FOUND in text:
+        raise _JobNotFoundError("job not found")
     if not isinstance(result, dict) or result.get("isError") or not isinstance(text, str):
         raise SourceUnavailableError("error inside a 200 answer")
     try:
@@ -137,7 +146,8 @@ class SolidesSource(TermSearchSource):
         )
 
     async def fetch_details(self, job: Job) -> JobDetails:
-        """The whole description. An error here is of this job only: it must not stop the search."""
+        """The whole description, or a closed job when the server no longer finds it. An error here is of this job only:
+        it must not stop the search."""
         if not self._breaker.allow():
             raise CircuitOpenError
         response = await self._call("detalhar_vaga", {"id": job.id})
@@ -145,6 +155,8 @@ class SolidesSource(TermSearchSource):
             raise SourceUnavailableError(f"status {response.status_code}")
         try:
             return _Details.model_validate(_tool_answer(response)).details()
+        except _JobNotFoundError:
+            return _REMOVED
         except ValidationError:
             raise SourceUnavailableError("no description in the job details") from None
 

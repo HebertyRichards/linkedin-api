@@ -147,7 +147,7 @@ class Watcher:
         self._next_search: dict[Source, int] = {}  # where each source's next read starts (BR-024)
         self._lock = asyncio.Lock()
         self.last_cycle_at: datetime | None = None
-        # Due at boot: run() takes the digest before the first cycle, so the baseline does not hide these jobs.
+        # Due at boot: run() takes the digest before the first cycle, so what is already posted goes out at once.
         self._next_digest = clock()
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -181,12 +181,12 @@ class Watcher:
                 search_id = self._search_id(source.name, keywords)
                 answered_ids.append(search_id)
                 if not self._store.has_baseline(search_id):
-                    # First successful read of this search: what is already posted is not news.
-                    self._store.mark((job.key for job in jobs), now)
+                    # First successful read of this search: nothing goes out. Its jobs are not marked: the ones the
+                    # boot digest did not reach, score or deliver would be lost.
                     self._store.add_baseline(search_id)
                     state_changed = True
                     logger.info(
-                        "Baseline for %s '%s': %d current jobs marked as seen", source.name, keywords, len(jobs)
+                        "Baseline for %s '%s': %d current jobs left for the next runs", source.name, keywords, len(jobs)
                     )
                     continue
                 for job in jobs:
@@ -403,8 +403,16 @@ class Watcher:
             scores[job.key] = assessment
             if not self._workplaces.accepts(assessment.workplace, job.location):
                 unwanted.add(job.key)
-            elif assessment.score >= MIN_SCORE:
-                resume = await self._tailored(job, details, pages, assessment)
+            elif assessment.score >= MIN_SCORE and self._tailor is not None:
+                # The score came from the cache: the file built then, or the page to build one now.
+                resume = self._tailor.cached(job) if details is None else None
+                if resume is None and details is None:
+                    details = await self._page(job, pages)  # scored without a file (/vagas, or the LLM was down)
+                    if details is not None and details.closed:
+                        closed.add(job.key)  # closed after its score: no resume either, so no quota spent
+                        continue
+                if resume is None and details is not None:
+                    resume = await self._tailor.tailor(job, details, assessment)
                 if resume is not None:
                     tailored[job.key] = resume
         low = {key for key, assessment in scores.items() if assessment.score < MIN_SCORE} - unwanted
@@ -454,20 +462,6 @@ class Watcher:
         logger.warning("Job page of %s failed %d times: given up", job.key, failures)
         del self._page_failures[job.key]
         return True
-
-    async def _tailored(
-        self, job: Job, details: JobDetails | None, pages: _Pages, base: Assessment
-    ) -> TailoredFile | None:
-        if self._tailor is None:
-            return None
-        if details is None:  # the score came from the cache: the file built then, or the page to build one now
-            cached = self._tailor.cached(job)
-            if cached is not None:
-                return cached
-            details = await self._page(job, pages)  # scored without a file (/vagas, or the LLM was down)
-            if details is None or details.closed:
-                return None
-        return await self._tailor.tailor(job, details, base)
 
     async def _notify(self, jobs: list[Job], now: datetime) -> bool:
         """False: every channel is down, and the jobs left are not marked as seen."""
