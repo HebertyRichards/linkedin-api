@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 
 from app.errors import ChannelUnavailableError, SourceUnavailableError
-from app.schemas.job import Job, JobDetails, Source
+from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.services.dispatcher import Dispatcher
 from app.services.messages import RESUME_DOWN, job_message
+from app.services.watcher import Watcher
 from app.services.workplace import WorkplaceFilter
 from app.state.seen_store import SeenStore
 from app.utils.search_query import excluded_terms, is_excluded
@@ -25,7 +26,7 @@ from tests.helpers import (
 )
 
 
-async def test_first_cycle_is_a_baseline_then_only_new_jobs_go_out() -> None:
+async def test_first_cycle_sends_nothing_then_each_job_goes_out_once() -> None:
     email = FakeNotifier("email")
     watcher = make_watcher(FakeSource([[job(1), job(2)], [job(1), job(2), job(3)], [job(1), job(2), job(3)]]), [email])
 
@@ -34,7 +35,64 @@ async def test_first_cycle_is_a_baseline_then_only_new_jobs_go_out() -> None:
 
     await watcher.cycle()
     await watcher.cycle()
-    assert [message.keys for message in email.sent] == [(job(3).key,)]
+    assert [message.keys for message in email.sent] == [(job(1).key,), (job(2).key,), (job(3).key,)]
+
+
+async def _run(watcher: Watcher, clock: Clock, loops: int) -> None:
+    """The steps of Watcher.run, in its order, `loops` times."""
+    for _ in range(loops):
+        await watcher.digest_if_due()
+        await watcher.cycle()
+        clock.advance(minutes=30)
+
+
+def _keys(email: FakeNotifier) -> list[str]:
+    return sorted(key for message in email.sent for key in message.keys)
+
+
+async def test_jobs_the_boot_digest_did_not_reach_go_out_later() -> None:
+    """The digest stops at its first round with a job scored 50+; the first read must not hide the others (BR-004)."""
+    email, clock = FakeNotifier("email"), Clock()
+    jobs = [job(n) for n in range(1, 16)]
+    watcher = make_watcher(FakeSource([jobs]), [email], clock=clock)
+
+    await _run(watcher, clock, 1)
+    assert _keys(email) == [job(n).key for n in range(1, 11)]  # the digest's round; the first cycle sends nothing
+
+    await _run(watcher, clock, 2)
+    assert _keys(email) == [job(n).key for n in range(1, 16)]  # each one once
+
+
+async def test_a_source_down_in_the_boot_digest_and_back_in_the_first_cycle_loses_no_job() -> None:
+    email, clock = FakeNotifier("email"), Clock()
+    source = FakeSource([SourceUnavailableError("down"), [job(1), job(2)]])
+
+    await _run(make_watcher(source, [email], clock=clock), clock, 2)
+
+    assert _keys(email) == [job(1).key, job(2).key]
+
+
+async def test_a_job_left_without_a_score_at_boot_goes_out_when_the_ai_is_back() -> None:
+    email, clock = FakeNotifier("email"), Clock()
+    scores: dict[str, Assessment] = {}
+    watcher = make_watcher(FakeSource([[job(1)]]), [email], clock=clock, assessor=FakeAssessor(scores))
+
+    await _run(watcher, clock, 1)
+    scores[job(1).key] = assessment(80)
+    await _run(watcher, clock, 1)
+
+    assert _keys(email) == [job(1).key]
+
+
+async def test_a_job_no_channel_took_at_boot_goes_out_when_one_is_back() -> None:
+    email, clock = FakeNotifier("email", fail_with=ChannelUnavailableError("down")), Clock()
+    watcher = make_watcher(FakeSource([[job(1)]]), [email], clock=clock)
+
+    await _run(watcher, clock, 1)
+    email.fail_with = None
+    await _run(watcher, clock, 1)
+
+    assert _keys(email) == [job(1).key]
 
 
 async def test_fallback_channel_delivers_when_the_primary_fails() -> None:
@@ -193,14 +251,15 @@ async def test_state_file_survives_a_restart(tmp_path: Path) -> None:
     path = tmp_path / "data" / "seen.json"
     email = FakeNotifier("email")
     first = SeenStore(path)
-    watcher = make_watcher(FakeSource([[job(1)], [job(1), job(2)]]), [email], store=first)
+    watcher = make_watcher(FakeSource([[], [job(2)]]), [email], store=first)
     await watcher.cycle()
     await watcher.cycle()
     assert len(email.sent) == 1
 
     restarted = SeenStore(path)
     restarted.load()
-    await make_watcher(FakeSource([[job(1), job(2)]]), [email], store=restarted).cycle()
+    assert restarted.is_seen(job(2).key) and restarted.has_baseline("linkedin|python|brazil")
+    await make_watcher(FakeSource([[job(2)]]), [email], store=restarted).cycle()
 
     assert len(email.sent) == 1
     assert "Python Developer" not in path.read_text(encoding="utf-8")
@@ -616,7 +675,7 @@ def test_a_title_with_a_not_term_is_dropped(title: str, dropped: bool) -> None:
 async def test_jobs_with_a_not_term_in_the_title_never_go_out() -> None:
     email = FakeNotifier("email")
     noise = job(2, "Consultores e Menores aprendizes de Plataformas e Soluções Digitais")
-    source = FakeSource([[job(1)], [job(1), noise, job(3)]])
+    source = FakeSource([[], [noise, job(3)]])
     watcher = make_watcher(source, [email], searches=["fullstack NOT consultor"])
 
     await watcher.cycle()
@@ -641,6 +700,52 @@ async def test_a_closed_job_is_dropped_before_the_ai_and_never_goes_out() -> Non
     assert source.detail_calls == [job(1).key]  # marked as seen: its page is not read again
 
 
+class _NoAi(FakeAssessor):
+    async def assess(self, job: Job, details: JobDetails) -> Assessment | None:
+        pytest.fail(f"the AI was asked about {job.key}")
+
+
+@pytest.mark.parametrize("read", ["cycle", "digest_now", "list_now"])
+async def test_a_closed_job_never_reaches_the_ai(read: str) -> None:
+    email, store = FakeNotifier("email"), SeenStore(None)
+    store.add_baseline("linkedin|python|brazil")
+    source = _ClosedJobs([[job(1)]], closed={job(1).key})
+
+    await getattr(make_watcher(source, [email], store=store, assessor=_NoAi({})), read)()
+
+    assert email.sent == [] and store.is_seen(job(1).key)
+
+
+class _ClosedJobs(FakeSource):
+    """The pages of the `closed` keys say the job no longer takes applications."""
+
+    def __init__(self, results: list[list[Job] | SourceUnavailableError], *, closed: set[str]) -> None:
+        super().__init__(results)
+        self._closed = closed
+
+    async def fetch_details(self, job: Job) -> JobDetails:
+        details = await super().fetch_details(job)
+        return details.model_copy(update={"closed": job.key in self._closed})
+
+
+@pytest.mark.parametrize("read", ["cycle", "digest_now"])
+async def test_a_job_that_closed_after_its_score_never_goes_out(read: str) -> None:
+    """Scored earlier without a file (/vagas, or the LLM was down): its page, read again, says it closed (BR-001)."""
+    email, store, tailor = FakeNotifier("email"), SeenStore(None), FakeTailor()
+    store.add_baseline("linkedin|python|brazil")
+    source = _ClosedJobs([[job(1), job(2)]], closed={job(1).key})
+    assessor = FakeAssessor({}, cache={job(1).key: assessment(90), job(2).key: assessment(80)})
+    watcher = make_watcher(source, [email], store=store, assessor=assessor, tailor=tailor)
+
+    await getattr(watcher, read)()
+
+    [sent] = email.sent
+    assert sent.keys == (job(2).key,) and len(sent.attachments) == 1
+    assert store.is_seen(job(1).key)
+    assert tailor.calls == [job(2).key]  # no AI for the closed one
+    assert sorted(source.detail_calls) == [job(1).key, job(2).key]  # each page once
+
+
 def gupy_job(n: int) -> Job:
     """A Gupy job with the same id as job(n): only the source tells them apart."""
     return Job(
@@ -651,8 +756,9 @@ def gupy_job(n: int) -> Job:
 async def test_every_source_is_read_with_its_own_baseline_per_search() -> None:
     email = FakeNotifier("email")
     store = SeenStore(None)
+    store.mark([job(1).key, gupy_job(1).key], datetime(2026, 10, 25, tzinfo=UTC))
     linkedin = FakeSource([[job(1)], [job(1)], [job(1), job(3)]])
-    gupy = FakeSource([[gupy_job(1)], [gupy_job(2)], [gupy_job(1), gupy_job(3)]], name="gupy")
+    gupy = FakeSource([[gupy_job(1)], [gupy_job(1)], [gupy_job(1), gupy_job(3)]], name="gupy")
     watcher = make_watcher(None, [email], store=store, sources=[linkedin, gupy], searches=["python", "node"])
 
     await watcher.cycle()

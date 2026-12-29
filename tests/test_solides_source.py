@@ -306,10 +306,18 @@ async def test_details_are_asked_for_and_bring_the_whole_description() -> None:
     assert server.sessions == 1
 
 
+async def test_a_job_the_server_no_longer_finds_counts_as_closed() -> None:
+    answer = tool("Erro ao detalhar vaga na Sólides: Vaga não encontrada: 7", error=True)  # as the live server says it
+    async with Server(lambda *_: answer).client() as client:
+        details = await source(client).fetch_details(Job(id="7", title="Dev", source="solides"))
+
+    assert details.closed
+
+
 @pytest.mark.parametrize(
     "answer",
-    [tool("Vaga não encontrada: 7", error=True), tool(item("7", descricao=" ")), tool("not json")],
-    ids=["not-found", "no-description", "not-json"],
+    [tool("Tente novamente mais tarde", error=True), tool(item("7", descricao=" ")), tool("not json")],
+    ids=["error", "no-description", "not-json"],
 )
 async def test_a_job_whose_details_fail_does_not_stop_the_source(answer: httpx.Response) -> None:
     server = Server(lambda name, _: jobs(item("7")) if name == "buscar_vagas" else answer)

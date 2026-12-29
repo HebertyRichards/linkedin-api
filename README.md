@@ -52,7 +52,7 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   um bloqueio encerra a leitura da fonte, e a próxima começa pela busca que ficou para trás; ela lê desde a sua
     última leitura (até 24 horas), então recupera as vagas publicadas durante o bloqueio
   título com um termo do NOT é descartado; nova = chave da vaga (fonte:id) ainda não vista
-  primeira leitura de uma busca numa fonte = baseline: o que já está publicado é marcado como visto, sem aviso
+  primeira leitura de uma busca numa fonte = baseline: nada é enviado, e a vaga ainda não tratada fica para depois
   dá nota a cada vaga nova: 50 ou mais -> envia
     abaixo de 50, fora do modelo de trabalho escolhido ou encerrada -> marcada como vista, nunca enviada
   envio: canal principal -> canal reserva
@@ -298,8 +298,8 @@ não esquecer as vagas já vistas.
    [Makefile](Makefile)). Se o uv foi instalado pelo pip e o comando não é encontrado, use `python -m uv`.
 
 O resumo roda logo no boot, com as vagas dos últimos 7 dias, e depois a cada 6 horas; cada deploy ou reinício roda o
-resumo de novo e recomeça esse relógio. O primeiro ciclo só faz a baseline: a partir dele, cada vaga nova com nota 50 ou
-mais gera um aviso. Para parar, Ctrl+C.
+resumo de novo e recomeça esse relógio. O primeiro ciclo só faz a baseline, sem enviar nada: a partir dele, cada vaga
+ainda não vista com nota 50 ou mais gera um aviso. Para parar, Ctrl+C.
 
 ## Publicar no Railway
 
