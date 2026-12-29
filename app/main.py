@@ -6,8 +6,6 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
-import httpx
-
 from app.channels.factory import build_channels
 from app.channels.telegram import TelegramInbox
 from app.config.logging_config import setup_logging
@@ -22,6 +20,7 @@ from app.services.watcher import DIGEST_EVERY, Watcher, stall_after
 from app.sources.base import JobSource
 from app.sources.factory import build_sources
 from app.state.seen_store import SeenStore
+from app.utils.http_client import build_http_client
 from app.utils.mask import mask_email
 from app.utils.watchdog import Watchdog
 
@@ -58,7 +57,7 @@ async def run(settings: Settings, profile: Profile) -> None:
     _stop_on_signals(stop)
 
     # One client for the whole process: a new one per call would redo DNS + TCP + TLS every time.
-    async with httpx.AsyncClient() as client:
+    async with build_http_client() as client:
         report = build_report(settings, client)  # before the state is read: a broken file is a failure to report
         store = SeenStore(Path(settings.state_file) if settings.state_file else None)
         store.load()
