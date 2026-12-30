@@ -87,7 +87,8 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   código confere cada escolha e descarta um resumo que cite tecnologia ou senioridade que o currículo não tem. O
   Telegram recebe o PDF logo depois do texto; o WhatsApp recebe só o texto. Vaga da Gupy recebe, no lugar do PDF, um
   arquivo de texto para colar nos campos da Gupy; a da Sólides e a do InfoJobs, um com os campos do perfil de lá. O que o currículo não
-  tem (grau da formação, nível de cada habilidade) sai como "preencha".
+  tem (grau da formação, nível de cada habilidade) sai como "preencha". Se a IA não conseguir montar o ajustado, vai o
+  currículo padrão, com o resumo e a ordem do YAML, e a mensagem avisa.
 - **Vaga do LinkedIn com candidatura na Gupy também recebe esse texto,** mais o link e o local da Gupy. O LinkedIn
   esconde o destino atrás do login; por isso, uma vaga com nota 50+ e candidatura externa é procurada na busca pública
   da Gupy por título e empresa (uma requisição). Se não achar, ou se a Gupy estiver fora, ela vai com o PDF. Veja o

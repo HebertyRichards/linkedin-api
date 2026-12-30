@@ -149,7 +149,8 @@ class TailoredFile:
     resume: TailoredResume  # what the file holds (for a form: only what its fields take), translated or not
     attachment: Attachment  # the PDF, or the text to type into the fields of `form`
     assessment: Assessment | None = None  # the job scored against this resume; None: not scored (LLM down)
-    standard: bool = False  # BR-006: the tailored one scored below the base, so this holds the base resume
+    standard: bool = False  # BR-006: this holds the base resume: the tailored one scored below it, or failed
+    tailor_failed: bool = False  # `standard` because the tailored one could not be built: a retry asks for it again
     translated_to: str | None = None  # ADR 0011: the job's language, when the file was translated to it
     untranslated: bool = False  # a translation was due and failed: the file is in the resume's language
     form: Form | None = None  # where the text is typed; None: the attachment is the PDF
@@ -426,7 +427,8 @@ def _label(job: Job) -> str:
 
 class ResumeTailor:
     """Builds the resume for one job and its PDF, translated to the job's language when it is not the resume's
-    (ADR 0011). Never raises: any failure is None (the email goes without the attachment)."""
+    (ADR 0011). Never raises: when the tailoring fails the standard resume goes (BR-006), and None (no attachment)
+    is left for when not even that one can be rendered."""
 
     def __init__(
         self,
@@ -460,20 +462,19 @@ class ResumeTailor:
         choice = await self._ask(
             job, self._system, f"{self._choices}\n\nJOB:\n{job_text(job, details)}", _RESPONSE_FORMAT, TailorChoice
         )
-        if choice is None:
-            return None
-        known = self._resume.prompt_text(self._today())
+        failed = choice is None
+        if failed:
+            logger.info("Resume of %s could not be tailored: the standard one goes", job.key)
         on_gupy = await self._find_on_gupy(job) if self._find_on_gupy and details.external_apply else None
         form = FORMS.get("gupy" if on_gupy else job.source)
-        tailored = self._content(form, build_tailored(self._resume, choice, details.description, known, job.title))
-        scored = await self._second_score(job, details, tailored)
-        standard = base is not None and scored is not None and scored.score < base.score
-        if standard:
+        tailored = self._content(form, choice or _STANDARD, job, details)
+        scored = None if failed else await self._second_score(job, details, tailored)
+        standard = failed
+        if base is not None and scored is not None and scored.score < base.score:
             logger.info("Tailored resume of %s scored below the base one: the base resume goes", job.key)
-            tailored = self._content(
-                form, build_tailored(self._resume, _STANDARD, details.description, known, job.title)
-            )
+            tailored = self._content(form, _STANDARD, job, details)
             scored = None
+            standard = True
         # Last step: a translation says the same as the original, so the scores above hold for it too.
         resume, language, labels = self._resume, self._resume.idioma, self._labels
         target = base.language if base is not None else None
@@ -483,6 +484,13 @@ class ResumeTailor:
         if result is not None:
             resume, tailored, language, labels = result
         attachment = await self._attachment(job, form, resume, tailored, language, labels)
+        if attachment is None and (result is not None or not standard):
+            # Once more with what cannot depend on the LLM: the standard resume, as the YAML has it.
+            failed = failed or not standard
+            tailored = self._content(form, _STANDARD, job, details)
+            scored = result = None
+            standard = True
+            attachment = await self._attachment(job, form, self._resume, tailored, self._resume.idioma, self._labels)
         if attachment is None:
             return None
         file = TailoredFile(
@@ -490,11 +498,14 @@ class ResumeTailor:
             attachment=attachment,
             assessment=scored,
             standard=standard,
+            tailor_failed=failed,
             translated_to=language if result is not None else None,
             untranslated=bool(target and target != self._resume.idioma and result is None),
             form=form,
             on_gupy=on_gupy,
         )
+        if failed:
+            return file  # not kept: if no channel takes the message, the next try asks for the tailored one again
         if len(self._cache) >= _CACHE_SIZE:
             del self._cache[next(iter(self._cache))]
         self._cache[job.key] = file
@@ -503,7 +514,7 @@ class ResumeTailor:
     async def _ask[Reply: BaseModel](
         self, job: Job, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
     ) -> Reply | None:
-        """None on any failure: a bad reply here costs the file or its translation, never the job (BR-002)."""
+        """None on any failure: a bad reply here costs the tailoring or the translation, never the job (BR-002)."""
         try:
             return await self._chat.complete(system, user, response_format, schema)
         except UnusableReplyError as e:
@@ -520,7 +531,9 @@ class ResumeTailor:
             logger.warning("Second score of %s: unusable reply: %s", job.key, e)
             return None
 
-    def _content(self, form: Form | None, tailored: TailoredResume) -> TailoredResume:
+    def _content(self, form: Form | None, choice: TailorChoice, job: Job, details: JobDetails) -> TailoredResume:
+        known = self._resume.prompt_text(self._today())
+        tailored = build_tailored(self._resume, choice, details.description, known, job.title)
         # A form's site reads the typed fields, not a file, so the job gets their text and no PDF.
         return form.content(self._resume, tailored) if form else tailored
 
@@ -590,6 +603,6 @@ class Tailor(Protocol):
         ...
 
     async def tailor(self, job: Job, details: JobDetails, base: Assessment | None = None) -> TailoredFile | None:
-        """`base`: the job's score against the base resume (its `language` decides the translation). None when
-        it could not be built: the email goes without the attachment."""
+        """`base`: the job's score against the base resume (its `language` decides the translation). The standard
+        resume when the tailored one fails; None when neither could be built: the email goes without the attachment."""
         ...

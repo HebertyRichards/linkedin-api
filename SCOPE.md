@@ -76,7 +76,8 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Vaga abaixo de 50, fora do modelo de trabalho escolhido (presencial, por padrão) ou encerrada não chega em canal
     nenhum.
   - Vaga 50+ chega com as duas notas e com o currículo ajustado (o texto dos campos, numa vaga da
-    Gupy, da Sólides ou do InfoJobs, com o nome do site na mensagem).
+    Gupy, da Sólides ou do InfoJobs, com o nome do site na mensagem). Se o ajuste falhar, chega com o currículo padrão e
+    o aviso da falha.
   - Vaga do LinkedIn com candidatura externa achada na Gupy chega com o texto da Gupy e o link de lá; não achada, ou
     com a Gupy fora, chega com o PDF.
   - Vaga 50+ em outro idioma chega com o anexo nesse idioma, ou no idioma do YAML com "Tradução indisponível".

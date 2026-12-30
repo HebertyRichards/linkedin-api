@@ -50,7 +50,11 @@ def _resume_lines(tailored: TailoredFile | None, assessment: Assessment | None =
     score: list[str] = []
     if tailored.standard:
         kind = f"Texto padrão para colar {form.where}" if form else "Currículo padrão"
-        score.append(f"O {held} ajustado tirou nota menor que o padrão, então vai o padrão.")
+        score.append(
+            f"Falha ao montar o {held} ajustado. O padrão vai em anexo."
+            if tailored.tailor_failed
+            else f"O {held} ajustado tirou nota menor que o padrão, então vai o padrão."
+        )
     elif (after := tailored.assessment) is not None and after.score > 0:
         # The gaps left after tailoring are what the resume itself lacks: what to study or add to it.
         diff = f" ({after.score - assessment.score:+d})" if assessment else ""

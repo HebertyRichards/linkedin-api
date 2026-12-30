@@ -169,17 +169,6 @@ async def test_tailor_builds_the_pdf_once_and_never_sends_contact_data(resume: R
         assert private not in prompts[0]
 
 
-async def test_an_unusable_reply_gives_no_file(resume: Resume, contact: Contact) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"choices": [{"message": {"content": '{"resumo": 1}'}}]})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
-        result = await ResumeTailor(chat, resume, contact).tailor(job(1), DETAILS)
-
-    assert result is None
-
-
 async def test_the_fallback_tailors_when_the_primary_reply_is_unusable(resume: Resume, contact: Contact) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         content = '{"resumo": 1}' if request.url.host == "api.groq.com" else choice().model_dump_json()
@@ -474,6 +463,166 @@ async def test_a_tailored_resume_left_unscored_still_goes_without_the_second_sco
 
     assert result is not None and result.assessment is None
     assert "ajustado:" not in job_message([job(1)], tailored={job(1).key: result}).text
+
+
+FAILED = "Falha ao montar o {} ajustado. O padrão vai em anexo."
+
+
+def said(content: str) -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+
+def translation(prompt: str) -> httpx.Response:
+    items = json.loads(prompt.split("ITEMS:\n")[1].split("\n\nJOB:")[0])
+    for item in items:
+        if item["id"] == "titulo":
+            item["text"] = "Data Engineer"
+    return said(json.dumps({"items": items, "labels": LABELS["en"]}))
+
+
+@pytest.mark.parametrize("failure", [httpx.Response(503), said('{"resumo": 1}')], ids=["llm-down", "unusable-reply"])
+@pytest.mark.parametrize(
+    ("source", "kind", "held", "filename"),
+    [
+        ("linkedin", "Currículo padrão", "currículo", "Curriculo-Acme.pdf"),
+        ("gupy", "Texto padrão para colar na Gupy", "texto", "Gupy-Acme.txt"),
+        ("solides", "Texto padrão para colar na Sólides", "texto", "Solides-Acme.txt"),
+        ("infojobs", "Texto padrão para colar no InfoJobs", "texto", "InfoJobs-Acme.txt"),
+    ],
+)
+async def test_a_job_whose_tailoring_failed_goes_with_the_standard_resume_and_says_so(
+    resume: Resume, contact: Contact, failure: httpx.Response, source: Source, kind: str, held: str, filename: str
+) -> None:
+    async def score(job: Job, details: JobDetails, scored: Resume) -> Assessment | None:
+        raise AssertionError("the standard resume already has its score: the base one")
+
+    target = {"linkedin": job(1), "gupy": gupy_job()}.get(source, solides_job().model_copy(update={"source": source}))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: failure)) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        tailor = ResumeTailor(chat, resume, contact, today=lambda: TODAY, score=score)
+        file = await tailor.tailor(target, DETAILS, assessment(55))
+
+    assert file is not None and file.attachment.filename == filename
+    assert file.resume.habilidades[0] == "Go"  # the base order
+    message = job_message([target], {target.key: assessment(55)}, {target.key: file})
+    assert message.attachments == (file.attachment,)
+    # Email, WhatsApp and Telegram.
+    for text in (message.html, message.text, "".join(message.telegram_blocks)):
+        assert f"{kind} em anexo: {filename}" in text and FAILED.format(held) in text
+        assert "nota menor" not in text and "ajustado:" not in text
+
+
+async def test_a_failed_tailoring_still_gives_the_gupy_text_to_a_linkedin_job_that_applies_there(
+    resume: Resume, contact: Contact
+) -> None:
+    async def find_on_gupy(job: Job) -> Job | None:
+        return gupy_job()
+
+    external = DETAILS.model_copy(update={"external_apply": True})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(503))) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        tailor = ResumeTailor(chat, resume, contact, today=lambda: TODAY, find_on_gupy=find_on_gupy)
+        file = await tailor.tailor(job(1), external)
+
+    assert file is not None and file.attachment.filename == "Gupy-Acme.txt"
+    assert f"Candidatura na Gupy: {gupy_job().url}" in job_message([job(1)], tailored={job(1).key: file}).text
+
+
+async def test_a_retry_asks_for_the_tailored_resume_again_instead_of_reusing_the_standard_one(
+    resume: Resume, contact: Contact
+) -> None:
+    replies = [said('{"resumo": 1}'), said(choice(habilidades=["Kafka"]).model_dump_json())]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: replies.pop(0))) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        tailor = ResumeTailor(chat, resume, contact, today=lambda: TODAY)
+        first = await tailor.tailor(job(1), DETAILS)
+        assert first is not None and tailor.cached(job(1)) is None
+        again = await tailor.tailor(job(1), DETAILS)
+
+    assert again is not None and again.resume.habilidades[0] == "Kafka"
+    assert again == tailor.cached(job(1))
+    assert FAILED.format("currículo") not in job_message([job(1)], tailored={job(1).key: again}).text
+
+
+@pytest.mark.parametrize("quota", [False, True], ids=["unusable-reply", "quota-used-up"])
+async def test_the_standard_resume_is_translated_while_the_llm_is_up(
+    resume: Resume, contact: Contact, quota: bool
+) -> None:
+    prompts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["messages"][1]["content"])
+        if prompts[-1].startswith("FROM: pt"):
+            return translation(prompts[-1])
+        return httpx.Response(429, headers={"retry-after": "3600"}) if quota else said('{"resumo": 1}')
+
+    base = assessment(80).model_copy(update={"language": "en"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        file = await ResumeTailor(chat, resume, contact, today=lambda: TODAY).tailor(job(1), DETAILS, base)
+
+    assert file is not None
+    assert (file.translated_to, file.untranslated) == ((None, True) if quota else ("en", False))
+    assert len(prompts) == (1 if quota else 2)
+    text = job_message([job(1)], {job(1).key: base}, {job(1).key: file}).text
+    assert FAILED.format("currículo") in text
+    assert ("Tradução indisponível" in text) is quota and ("em anexo (EN):" in text) is not quota
+
+
+@pytest.mark.parametrize("after", [85, 50], ids=["tailored", "scored-below"])
+async def test_a_file_that_cannot_be_rendered_goes_as_the_standard_one_in_the_language_of_the_resume(
+    resume: Resume, contact: Contact, monkeypatch: pytest.MonkeyPatch, after: int
+) -> None:
+    languages: list[str] = []
+
+    def no_english(*args: object) -> bytes:
+        languages.append(str(args[5]))
+        if args[5] == "en":
+            raise RuntimeError("render bug")
+        return b"%PDF-standard"
+
+    async def score(job: Job, details: JobDetails, scored: Resume) -> Assessment | None:
+        return assessment(after)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["messages"][1]["content"]
+        tailoring = said(choice(habilidades=["Kafka"]).model_dump_json())
+        return translation(prompt) if prompt.startswith("FROM: pt") else tailoring
+
+    monkeypatch.setattr("app.services.tailor.render_pdf", no_english)
+    base = assessment(80).model_copy(update={"language": "en"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        tailor = ResumeTailor(chat, resume, contact, today=lambda: TODAY, score=score)
+        file = await tailor.tailor(job(1), DETAILS, base)
+
+    assert languages == ["en", "pt"]
+    assert file is not None and file.attachment.content == b"%PDF-standard"
+    assert file.resume.habilidades[0] == "Go" and file.resume.resumo == resume.resumo
+    assert (file.translated_to, file.untranslated, file.assessment) == (None, True, None)
+    text = job_message([job(1)], {job(1).key: base}, {job(1).key: file}).text
+    assert "Currículo padrão em anexo: Curriculo-Acme.pdf" in text and "Tradução indisponível" in text
+    # Scored below the base one, the tailored resume did not fail: only its translation did.
+    assert (FAILED.format("currículo") in text) is (after == 85) and ("nota menor" in text) is (after == 50)
+
+
+async def test_the_standard_resume_that_cannot_be_rendered_is_not_tried_twice(
+    resume: Resume, contact: Contact, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def broken(*args: object) -> bytes:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("render bug")
+
+    monkeypatch.setattr("app.services.tailor.render_pdf", broken)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(503))) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        assert await ResumeTailor(chat, resume, contact).tailor(job(1), DETAILS) is None
+
+    assert calls == 1
 
 
 def _refused(original: str, translation: str, asked: Collection[str] = ()) -> str | None:
