@@ -223,6 +223,42 @@ async def test_source_down_alert_goes_out_once() -> None:
     assert "12:00 UTC" in email.sent[0].text
 
 
+@pytest.mark.parametrize("read", ["digest_now", "list_now"])
+async def test_a_good_read_outside_the_cycle_restarts_the_clock_of_the_source_down_alert(read: str) -> None:
+    """BR-020: the cycle alone finds the source blocked (issue #11), but the digest read it in the meantime."""
+    email, clock = FakeNotifier("email"), Clock()
+    blocked = SourceUnavailableError("circuit open", blocked=True)
+    source = FakeSource([*[blocked] * 6, [], blocked])
+    watcher = make_watcher(source, [email], clock=clock)
+
+    for _ in range(6):
+        await watcher.cycle()
+        clock.advance(minutes=5)
+    await getattr(watcher, read)()  # 30 minutes in: the source answers
+    for _ in range(12):
+        await watcher.cycle()
+        clock.advance(minutes=5)
+    assert email.sent == []  # 85 minutes of failed cycles, but only 55 since the good read
+
+    await watcher.cycle()
+    assert len(email.sent) == 1 and "12:30 UTC" in email.sent[0].text
+
+
+async def test_a_source_silent_in_the_digest_and_in_the_cycle_alerts_once() -> None:
+    email, clock = FakeNotifier("email"), Clock()
+    source = FakeSource([SourceUnavailableError("blocked (429)", blocked=True)])
+    watcher = make_watcher(source, [email], clock=clock)
+
+    await watcher.digest_now()  # the outage starts here, not at the first cycle
+    clock.advance(minutes=60)
+    for _ in range(3):
+        await watcher.digest_now()
+        await watcher.cycle()
+        clock.advance(minutes=30)
+
+    assert len(email.sent) == 1 and "12:00 UTC" in email.sent[0].text
+
+
 async def test_with_an_admin_the_source_down_alert_goes_only_there_and_waits_for_it() -> None:
     """BR-020: who gets the jobs does not get the technical alert, not even when the admin's email is down."""
     telegram = FakeNotifier("telegram")
@@ -379,16 +415,150 @@ async def test_digest_stops_after_5_rounds_without_a_job_from_50_up() -> None:
     assert not store.is_seen(job(55).key)
 
 
-async def test_digest_stops_at_a_round_with_a_job_left_unscored() -> None:
-    clock = Clock()
+async def test_a_job_left_unscored_does_not_end_the_digest() -> None:
     source = FakeSource([[job(n) for n in range(25)]])
-    scores = {job(n).key: assessment(30) for n in range(25) if n != 3}  # job 3: the LLM did not answer
-    watcher = make_watcher(source, [FakeNotifier("email")], clock=clock, assessor=FakeAssessor(scores))
+    scores = {job(n).key: assessment(30) for n in range(25) if n != 3}  # job 3: no answer for it, but the AI is up
+    store = SeenStore(None)
+    watcher = make_watcher(source, [FakeNotifier("email")], store=store, assessor=FakeAssessor(scores))
 
     result = await watcher.digest_now()
 
-    assert result is not None and (result.sent, result.checked, result.pending) == (0, 10, 1)
-    assert len(source.detail_calls) == 10
+    assert result is not None and (result.sent, result.checked, result.pending) == (0, 25, 1)
+    assert [n for n in range(25) if not store.is_seen(job(n).key)] == [3]
+
+
+async def test_a_blocked_source_does_not_keep_the_digest_from_scoring_the_others() -> None:
+    """BR-013, issue #13: LinkedIn blocks its first job page, and Gupy's 20 jobs are scored all the same."""
+    linkedin = FakeSource([[job(n) for n in range(20)]], details=SourceUnavailableError("blocked (429)", blocked=True))
+    gupy = FakeSource([[gupy_job(n) for n in range(20)]], name="gupy")
+    store = SeenStore(None)
+    assessor = FakeAssessor({}, default=assessment(30))
+    watcher = make_watcher(None, [FakeNotifier("email")], store=store, sources=[linkedin, gupy], assessor=assessor)
+
+    result = await watcher.digest_now()
+
+    assert all(store.is_seen(gupy_job(n).key) for n in range(20))
+    assert not any(store.is_seen(job(n).key) for n in range(20))
+    assert len(linkedin.detail_calls) == 1
+    assert result is not None and (result.checked, result.pending) == (40, 20)
+
+
+@pytest.mark.parametrize("read", ["cycle", "digest_now"])
+async def test_with_the_ai_down_no_job_page_is_opened_and_the_jobs_wait(read: str) -> None:
+    store, email = SeenStore(None), FakeNotifier("email")
+    store.add_baseline("linkedin|python|brazil")
+    source = FakeSource([[job(1), job(2), job(3)]])
+    assessor = FakeAssessor({}, default=assessment(80))
+    assessor.down = True
+    watcher = make_watcher(source, [email], store=store, assessor=assessor)
+
+    result = await getattr(watcher, read)()
+    assert source.detail_calls == [] and email.sent == [] and not store.is_seen(job(1).key)
+    assert result is None or (result.checked, result.pending) == (3, 3)  # /resumo does not say "no new job"
+
+    assessor.down = False
+    await getattr(watcher, read)()
+    assert _keys(email) == [job(1).key, job(2).key, job(3).key]
+
+
+class _GoesDown(FakeAssessor):
+    """Answers nothing, and is known to be down after 3 jobs, as the breaker of a model (3 failures)."""
+
+    async def assess(self, job: Job, details: JobDetails) -> Assessment | None:
+        self.down = len(self.calls) >= 2
+        return await super().assess(job, details)
+
+
+async def test_an_ai_that_goes_down_during_the_digest_stops_the_job_pages() -> None:
+    source = FakeSource([[job(n) for n in range(30)]])
+
+    result = await make_watcher(source, [FakeNotifier("email")], assessor=_GoesDown({})).digest_now()
+
+    assert len(source.detail_calls) == 3
+    assert result is not None and (result.checked, result.pending) == (30, 30)
+
+
+async def test_a_job_scored_before_goes_out_even_with_the_ai_down() -> None:
+    email = FakeNotifier("email")
+    assessor = FakeAssessor({}, cache={job(12).key: assessment(80)})
+    assessor.down = True
+
+    await make_watcher(FakeSource([[job(n) for n in range(15)]]), [email], assessor=assessor).digest_now()
+
+    assert _keys(email) == [job(12).key]
+
+
+async def test_only_the_source_that_did_not_answer_is_read_again() -> None:
+    email, clock = FakeNotifier("email"), Clock()
+    linkedin = FakeSource([SourceUnavailableError("blocked (429)", blocked=True)] * 3 + [[job(1)]])
+    gupy = FakeSource([[]], name="gupy")
+    watcher = make_watcher(None, [email], clock=clock, sources=[linkedin, gupy])
+    next_digest = clock.now + timedelta(hours=6)
+
+    for _ in range(6):
+        await watcher.digest_if_due()
+        clock.advance(minutes=30)
+
+    assert gupy.calls == 1  # its 6-hour clock is its own
+    assert linkedin.calls == 4  # until it answers, and no more after that
+    assert _keys(email) == [job(1).key]
+    assert watcher.next_digest_at == next_digest
+
+
+async def test_a_restart_with_a_source_behind_repeats_no_job_and_loses_none(tmp_path: Path) -> None:
+    """What is left to read again lives in memory: the boot digest replaces it, and the STATE_FILE stops a repeat."""
+    email, clock = FakeNotifier("email"), Clock()
+    blocked = SourceUnavailableError("blocked (429)", blocked=True)
+    sent = job(1).model_copy(update={"source": "gupy"})
+    gupy = FakeSource([[sent]], name="gupy")
+    before = make_watcher(
+        None, [email], clock=clock, sources=[FakeSource([blocked]), gupy], store=SeenStore(tmp_path / "state.json")
+    )
+    await before.digest_if_due()
+
+    restarted = SeenStore(tmp_path / "state.json")
+    restarted.load()
+    after = make_watcher(None, [email], clock=clock, sources=[FakeSource([[job(2)]]), gupy], store=restarted)
+    for _ in range(3):
+        await after.digest_if_due()
+        clock.advance(minutes=30)
+
+    assert _keys(email) == sorted([sent.key, job(2).key])
+
+
+async def test_a_source_down_for_long_does_not_hold_the_digest_of_the_others() -> None:
+    clock = Clock()
+    linkedin = FakeSource([SourceUnavailableError("blocked (429)", blocked=True)])
+    gupy = FakeSource([[]], name="gupy")
+    watcher = make_watcher(None, [FakeNotifier("email")], clock=clock, sources=[linkedin, gupy])
+
+    for _ in range(13):  # 6 hours
+        await watcher.digest_if_due()
+        clock.advance(minutes=30)
+
+    assert gupy.calls == 2
+
+
+async def test_a_digest_with_pending_jobs_runs_again_every_hour_at_most_3_times() -> None:
+    email, clock = FakeNotifier("email"), Clock()
+    linkedin = FakeSource([[job(1)]], details=SourceUnavailableError("blocked (429)", blocked=True))
+    gupy = FakeSource([[]], name="gupy")
+    watcher = make_watcher(None, [email], clock=clock, sources=[linkedin, gupy])
+
+    read_at = []
+    for minutes in range(0, 12 * 60, 30):
+        before = linkedin.calls
+        await watcher.digest_if_due()
+        if linkedin.calls > before:
+            read_at.append(minutes / 60)
+        clock.advance(minutes=30)
+
+    assert read_at == [0, 1, 2, 3, 6, 7, 8, 9]
+    assert gupy.calls == 2  # nothing pending from it: only the digests at 0 and 6 hours
+
+    linkedin.details = DETAILS
+    await watcher.digest_if_due()
+    assert _keys(email) == [job(1).key]
 
 
 async def test_digest_now_keeps_the_six_hour_clock() -> None:

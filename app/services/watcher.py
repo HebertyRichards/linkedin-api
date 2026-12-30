@@ -3,7 +3,8 @@ import contextlib
 import itertools
 import logging
 import random
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -34,6 +35,10 @@ _LATE_JOB_MARGIN = timedelta(minutes=30)
 # At boot, so a deploy finds the jobs at once (the first cycle only takes the baseline), then every 6 hours.
 DIGEST_WINDOW_SECONDS = 7 * 24 * 3600
 DIGEST_EVERY = timedelta(hours=6)
+# Jobs a digest left without a score (blocked source, LLM down) do not wait 6 hours: a digest of their sources only
+# runs after this long, at most this many times until the next whole one. Each may spend up to 50 LLM scores.
+DIGEST_RETRY_AFTER = timedelta(hours=1)
+MAX_DIGEST_RETRIES = 3
 # A digest scores the unseen jobs 10 at a time and goes on until one scores MIN_SCORE or more (the ones below
 # are marked as seen, so each round moves forward). At most this many rounds: each one spends up to 10 LLM
 # scores and 10 job pages on LinkedIn.
@@ -74,15 +79,18 @@ class _Batch:
     jobs: list[Job]
     scores: dict[str, Assessment] = field(default_factory=dict)
     tailored: dict[str, TailoredFile] = field(default_factory=dict)
-    pending: int = 0  # not scored yet (job page or LLM down): neither sent nor marked, so a later run scores them
+    # Not scored yet (job page or LLM down): neither sent nor marked, so a later run scores them.
+    pending: tuple[Job, ...] = ()
 
 
 @dataclass(frozen=True)
 class DigestResult:
     sent: int  # jobs scored MIN_SCORE or more, delivered
-    checked: int  # jobs not seen yet that this digest looked at (up to MAX_DIGEST_ROUNDS x MAX_PER_MESSAGE)
+    checked: int  # jobs not seen yet: the ones of its rounds, and the ones it could not try (source or LLM down)
     pending: int  # of those, the ones left without a score for now
-    complete: bool = True  # every source answered; False keeps the automatic digest due
+    complete: bool = True  # every source answered and no job is pending; False leaves its sources due (BR-013)
+    silent: frozenset[Source] = frozenset()  # sources that answered no search
+    waiting: frozenset[Source] = frozenset()  # sources of the pending jobs
 
 
 @dataclass
@@ -164,6 +172,8 @@ class Watcher:
         self.last_cycle_at: datetime | None = None
         # Due at boot: run() takes the digest before the first cycle, so what is already posted goes out at once.
         self._next_digest = clock()
+        self._catch_up: dict[Source, datetime] = {}  # sources the digest could not finish -> when to go back to them
+        self._digest_retries: Counter[Source] = Counter()  # for pending jobs, since the last whole digest
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -188,7 +198,6 @@ class Watcher:
         answered_ids: list[str] = []
         for source, answered in await self._read_sources(self._cycle_window):
             read += len(self._searches)
-            await self._track_source_health(source.name, now, all_failed=not answered)
             for keywords, jobs in answered:
                 # The old LinkedIn ids ("keywords|location") are left behind: LinkedIn takes a new baseline on its
                 # first cycle after the switch. Wanted: its search changed (no Easy Apply filter), and that first
@@ -229,14 +238,31 @@ class Watcher:
         return self._next_digest
 
     async def digest_if_due(self) -> None:
-        """Every DIGEST_EVERY: the digest. When it fails, or a source did not answer, it stays due and the next
-        loop tries again: a source back from an outage gets its catch-up then, not 6 hours later."""
+        """Every DIGEST_EVERY: the digest of every source; when it fails, it stays due and the next loop tries again.
+        Between two of them, only the sources it could not finish (BR-013): one that did not answer is due on every
+        loop until it does, so an outage's catch-up does not wait 6 hours; one with pending jobs, after
+        DIGEST_RETRY_AFTER."""
         now = self._clock()
-        if now < self._next_digest:
-            return
-        result = await self._digest(now)
-        if result is not None and result.complete:
+        if now >= self._next_digest:
+            result = await self._digest(now)
+            if result is None:
+                return
             self._next_digest = now + DIGEST_EVERY
+            self._catch_up.clear()
+            self._digest_retries.clear()
+        else:
+            due = {source for source, at in self._catch_up.items() if at <= now}
+            result = await self._digest(now, due) if due else None
+            if result is None:
+                return
+            for source in due:
+                del self._catch_up[source]
+        if result.complete:
+            return
+        # Memory only: a restart runs the whole digest, and the seen-set keeps what was sent from going out again.
+        retried = [source for source in result.waiting if self._digest_retries[source] < MAX_DIGEST_RETRIES]
+        self._digest_retries.update(retried)
+        self._catch_up |= dict.fromkeys(result.silent, now) | dict.fromkeys(retried, now + DIGEST_RETRY_AFTER)
 
     async def digest_now(self) -> DigestResult | None:
         """The digest on request (/resumo on Telegram). The 6-hour clock does not move: the next automatic
@@ -284,25 +310,34 @@ class Watcher:
             logger.info("List done: %d job(s) sent, %d scored", len(listed), len(scores))
             return ListResult(len(listed), len(scores))
 
-    async def _digest(self, now: datetime) -> DigestResult | None:
+    async def _digest(self, now: datetime, only: Collection[Source] | None = None) -> DigestResult | None:
         """Scores the jobs of the last 7 days not seen yet, MAX_PER_MESSAGE at a time, until a round has one scored
-        MIN_SCORE or more, and sends that round's in one message. A round with a job left unscored (job page or
-        LLM down) ends the digest: the next rounds would fail too. Nothing from MIN_SCORE up after
-        MAX_DIGEST_ROUNDS: no message. None: every source or every channel is down."""
-        answered, complete = await self._read_every_source(DIGEST_WINDOW_SECONDS)
+        MIN_SCORE or more, and sends that round's in one message. A source that blocks a job page is out of the next
+        rounds, which go on with the others; the LLM down leaves no job to try. Nothing from MIN_SCORE up after
+        MAX_DIGEST_ROUNDS: no message. `only`: just these sources. None: every source or every channel is down."""
+        answered, silent = await self._read_every_source(DIGEST_WINDOW_SECONDS, only)
         if not answered:
             return None
         unseen = [job for job in _interleaved(answered) if not self._store.is_seen(job.key)]
-        queue = unseen[: MAX_DIGEST_ROUNDS * MAX_PER_MESSAGE]
+        queue = unseen
+        pages = _Pages()
         batch = _Batch([])
-        checked = pending = 0
-        for start in range(0, len(queue), MAX_PER_MESSAGE):
-            group = queue[start : start + MAX_PER_MESSAGE]
-            batch = await self._assess(group, now)
+        checked = 0
+        pending: tuple[Job, ...] = ()
+        for _ in range(MAX_DIGEST_ROUNDS):
+            group = [job for job in queue if self._can_score(job, pages)][:MAX_PER_MESSAGE]
+            if not group:
+                break
+            taken = {job.key for job in group}
+            queue = [job for job in queue if job.key not in taken]
+            batch = await self._assess(group, now, pages)
             checked += len(group)
             pending += batch.pending
-            if batch.jobs or batch.pending:
+            if batch.jobs:
                 break
+        untried = tuple(job for job in queue if not self._can_score(job, pages))
+        checked += len(untried)
+        pending += untried
         if batch.jobs:
             message = job_message(batch.jobs, batch.scores, batch.tailored)
             channel = await self._dispatcher.deliver(message)
@@ -310,18 +345,35 @@ class Watcher:
                 return None  # left unmarked: the jobs go out in a later run
             self._store.mark(message.keys, now)
             await self._store.save()
-        logger.info("Digest done: %d job(s) sent, %d scored of %d not seen yet", len(batch.jobs), checked, len(unseen))
-        return DigestResult(len(batch.jobs), checked, pending, complete)
+        logger.info(
+            "Digest done: %d job(s) sent, %d handled and %d left without a score of %d not seen yet",
+            len(batch.jobs),
+            checked - len(pending),
+            len(pending),
+            len(unseen),
+        )
+        waiting = frozenset(job.source for job in pending)
+        complete = not silent and not waiting
+        return DigestResult(len(batch.jobs), checked, len(pending), complete, silent, waiting)
 
-    async def _read_every_source(self, window_seconds: int | None) -> tuple[list[list[Job]], bool]:
-        """The jobs of each search that answered, from every source (digest, /vagas), and whether every source
-        answered at least one search."""
+    def _can_score(self, job: Job, pages: _Pages) -> bool:
+        """False: its source blocked a page in this run or the LLM is down, so opening its page would be for nothing."""
+        return self._assessor.cached(job) is not None or (
+            job.source not in pages.blocked and self._assessor.available()
+        )
+
+    async def _read_every_source(
+        self, window_seconds: int | None, only: Collection[Source] | None = None
+    ) -> tuple[list[list[Job]], frozenset[Source]]:
+        """The jobs of each search that answered, from every source or just the ones in `only` (digest, /vagas), and
+        the sources that answered none."""
         answered: list[list[Job]] = []
-        complete = True
-        for _, searches in await self._read_sources(lambda *_: window_seconds):
-            complete = complete and bool(searches)
+        silent: set[Source] = set()
+        for source, searches in await self._read_sources(lambda *_: window_seconds, only):
+            if not searches:
+                silent.add(source.name)
             answered += [jobs for _, jobs in searches]
-        return answered, complete
+        return answered, frozenset(silent)
 
     def _search_id(self, source: Source, keywords: str) -> str:
         return f"{source}|{keywords}|{self._location}".lower()
@@ -342,14 +394,22 @@ class Watcher:
             self._next_search[source] = min(range(len(last_reads)), key=lambda i: last_reads[i] or never)
         return self._next_search[source]
 
-    async def _read_sources(self, window: _Window) -> list[tuple[JobSource, list[tuple[str, list[Job]]]]]:
-        """Every source at the same time: each waits on its own site, so a slow one does not hold the others.
-        Within a source the searches stay one after another, spaced. Results come in the order of the sources.
-        A bug in one read stops the others (TaskGroup): left running, they would overlap the next step's reads."""
-        sources = list(self._sources.values())
+    async def _read_sources(
+        self, window: _Window, only: Collection[Source] | None = None
+    ) -> list[tuple[JobSource, list[tuple[str, list[Job]]]]]:
+        """Every source (or the ones in `only`) at the same time: each waits on its own site, so a slow one does not
+        hold the others. Within a source the searches stay one after another, spaced. Results come in the order of the
+        sources.
+        A bug in one read stops the others (TaskGroup): left running, they would overlap the next step's reads.
+        Every read tells the source's health, not only the cycle's: a source the digest reads is not down (BR-020)."""
+        now = self._clock()
+        sources = [source for source in self._sources.values() if only is None or source.name in only]
         async with asyncio.TaskGroup() as group:
             reads = [group.create_task(self._read_searches(source, window)) for source in sources]
-        return [(source, read.result()) for source, read in zip(sources, reads, strict=True)]
+        results = [(source, read.result()) for source, read in zip(sources, reads, strict=True)]
+        for source, answered in results:
+            await self._track_source_health(source.name, now, all_failed=not answered)
+        return results
 
     async def _read_searches(self, source: JobSource, window: _Window) -> list[tuple[str, list[Job]]]:
         """Each search that `source` answered, with its jobs. A failed search is logged and left out.
@@ -384,11 +444,12 @@ class Watcher:
             answered.append((keywords, kept))
         return answered
 
-    async def _assess(self, jobs: list[Job], now: datetime) -> _Batch:
+    async def _assess(self, jobs: list[Job], now: datetime, pages: _Pages) -> _Batch:
         """Scores each job and keeps the ones scored MIN_SCORE or more, best first, each with its tailored resume.
 
         Low-scored, unwanted-workplace (BR-001) and closed jobs are dropped and marked as seen: they never go out.
         A job without a score (job page or LLM down) is pending: neither sent nor marked, so the next run scores it.
+        With the LLM known to be down, its page is not even opened.
         A job gives up after _MAX_JOB_FAILURES only when its page keeps failing without a block or its score reply
         keeps coming as invalid JSON (BR-002), so it cannot fill every digest. The LLM down never counts.
         """
@@ -396,13 +457,12 @@ class Watcher:
         tailored: dict[str, TailoredFile] = {}
         closed: set[str] = set()
         unwanted: set[str] = set()
-        pending = 0
-        pages = _Pages()
+        pending: list[Job] = []
         for job in jobs:
             self._heartbeat()  # a page, a score and a resume per job: the watchdog must not see a stall
             assessment = self._assessor.cached(job)
             details = None
-            if assessment is None and job.source not in pages.blocked:
+            if assessment is None and self._can_score(job, pages):
                 details = await self._page(job, pages)
                 if details is None:
                     if job.source not in pages.blocked and _given_up(job, self._page_failures, "Job page"):
@@ -420,7 +480,7 @@ class Watcher:
                             closed.add(job.key)
                             continue
             if assessment is None:
-                pending += 1
+                pending.append(job)
                 continue
             scores[job.key] = assessment
             if not self._workplaces.accepts(assessment.workplace, job.location):
@@ -450,10 +510,10 @@ class Watcher:
                 len(closed),
             )
         if pending:
-            logger.warning("%d job(s) not scored yet: they wait for the next run", pending)
+            logger.warning("%d job(s) not scored yet: they wait for the next run", len(pending))
         kept = [job for job in jobs if job.key in scores and job.key not in dropped]
         kept.sort(key=lambda job: scores[job.key].score, reverse=True)
-        return _Batch(kept, scores, tailored, pending)
+        return _Batch(kept, scores, tailored, tuple(pending))
 
     async def _page(self, job: Job, pages: _Pages) -> JobDetails | None:
         """The job page from the job's own source, spaced from that source's previous request in the run (a source
@@ -475,7 +535,7 @@ class Watcher:
 
     async def _notify(self, jobs: list[Job], now: datetime) -> bool:
         """False: every channel is down, and the jobs left are not marked as seen."""
-        batch = await self._assess(jobs, now)
+        batch = await self._assess(jobs, now, _Pages())
         for group in batches(batch.jobs):
             message = job_message(group, batch.scores, batch.tailored)
             channel = await self._dispatcher.deliver(message)
@@ -487,7 +547,7 @@ class Watcher:
         return True
 
     async def _track_source_health(self, name: Source, now: datetime, *, all_failed: bool) -> None:
-        """For a source the cycle read: an alert once per outage, after SOURCE_DOWN_ALERT_AFTER of failures."""
+        """For a source just read: an alert once per outage, after SOURCE_DOWN_ALERT_AFTER of failures."""
         if not all_failed:
             if self._failing_since.pop(name, None) is not None:
                 logger.info("Job source %s recovered", name)

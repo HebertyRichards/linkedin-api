@@ -1,5 +1,6 @@
 import json
 import logging
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -67,6 +68,33 @@ async def test_both_providers_down_is_no_answer() -> None:
     chat, client = pair(httpx.MockTransport(lambda _: quota_used_up()))
     async with client:
         assert await chat.complete("system", "user", SCHEMA, Ok) is None
+
+
+async def test_the_chat_is_available_until_every_model_is_known_to_be_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1000.0
+    monkeypatch.setattr("app.utils.circuit_breaker.time", SimpleNamespace(monotonic=lambda: now))
+    down = {"api.groq.com"}
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        return quota_used_up() if request.url.host in down else reply('{"ok": true}')
+
+    chat, client = pair(httpx.MockTransport(handler))
+    async with client:
+        assert chat.available()
+        await chat.complete("system", "user", SCHEMA, Ok)
+        assert chat.available()  # the fallback still answers
+
+        down.add("openrouter.ai")
+        await chat.complete("system", "user", SCHEMA, Ok)
+        assert not chat.available()
+
+        now += 3600  # the quota window passed: asking does not take the breaker's probe
+        assert chat.available() and chat.available()
+        down.clear()
+        assert await chat.complete("system", "user", SCHEMA, Ok) == Ok(ok=True)
+    assert asked[-1] == "api.groq.com"
 
 
 async def test_reasoning_effort_goes_only_to_groq_gpt_oss_and_gemini() -> None:

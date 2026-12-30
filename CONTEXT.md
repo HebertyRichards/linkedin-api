@@ -184,22 +184,31 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### BR-021: Currículo no idioma da vaga
 
-- **Rule:** o YAML declara o idioma em que foi escrito (`idioma`, código ISO 639-1); sem ele, ou com um caractere
-  que a fonte do PDF não imprime, o worker não sobe. A nota lê o idioma da vaga. Quando ele é outro, o currículo
-  que vai no anexo é traduzido pela IA como último passo, depois das duas notas e da escolha do padrão. Empresa,
-  nome de projeto, tecnologias, habilidades, datas e contato não são traduzidos. O código confere cada item contra o
-  original: todos os ids voltam, nenhum termo técnico (dígito, `.+#` ou maiúscula no meio), tecnologia do currículo,
-  número ou nível de senioridade novo, tamanho limitado e tudo em Latin-1. Qualquer falha descarta a tradução
-  inteira: o anexo sai no idioma do YAML e a mensagem diz "Tradução indisponível". Um idioma que a fonte não
-  imprime (polonês, russo) é traduzido para o inglês. A mensagem mostra o idioma do anexo traduzido, e a Gupy segue
-  a mesma regra, com os rótulos do formulário em português.
+- **Rule:** o YAML declara o idioma em que foi escrito (`idioma`, código ISO 639-1); sem ele, ou com um caractere que
+  a fonte do PDF não imprime, o worker não sobe. A nota lê o idioma da vaga. Quando ele é outro, o currículo que vai
+  no anexo é traduzido pela IA como último passo, depois das duas notas e da escolha do padrão. Empresa, nome de
+  projeto, tecnologias, habilidades, datas e contato não são traduzidos. O código confere cada item contra o original:
+  todos os ids voltam, nenhum termo técnico (dígito, `.+#` ou maiúscula no meio), tecnologia, número ou nível de
+  senioridade novo, tamanho limitado e tudo em Latin-1. Qualquer falha descarta a tradução inteira: o anexo sai no
+  idioma do YAML, a mensagem diz "Tradução indisponível" e o log diz o motivo, com o termo recusado. Um idioma que a
+  fonte não imprime (polonês, russo) é traduzido para o inglês. A mensagem mostra o idioma do anexo traduzido, e a
+  Gupy segue a mesma regra, com os rótulos do formulário em português.
+  - também não entra num item um nome que a vaga pede e o currículo não tem (Tasy, Revit, Kubernetes). Ele vem do que
+    falta na nota da própria vaga, e não de uma lista no código: vale para qualquer profissão;
+  - não é termo novo: a sigla que entrou no lugar de outra do item (UTI e ICU, ONG e NGO), o plural de uma sigla do
+    original (APIs), um ordinal (5th), uma abreviação (e.g.) e a palavra com hífen em que cada parte passa
+    (Full-Stack). Nenhuma lista de siglas no código: não entram mais siglas do que saíram, nem uma que a vaga pede e o
+    currículo não tem (COREN não vira RN).
 - **Why:** recrutador de vaga em outro idioma espera o currículo nesse idioma; a tradução não muda o que o currículo
-  diz, então as notas valem para ela. A conferência mantém o BR-007 sem depender só do prompt.
+  diz, então as notas valem para ela. A conferência mantém o BR-007 sem depender só do prompt, e recusar uma tradução
+  certa custa caro: a vaga recebe o currículo no idioma errado.
 - **Enforced in:** `Assessment.language` em `app/schemas/job.py`; `ResumeTailor.tailor`, `ResumeTailor._translated`,
-  `translation_items` e `unfaithful` em `app/services/tailor.py`; `LABELS`, `labels_for` e `unprintable_fields` em
-  `app/services/resume_pdf.py`; `load_profile` em `app/services/profile.py`; `UNTRANSLATED` em `app/services/messages.py`
-  (ADR 0011).
-- **Exceptions:** um verbo mais forte ou um sentido mudado na tradução não é pego pelo código, só pelo prompt; vaga
+  `translation_items`, `unfaithful`, `asked_names` e `_translated_acronyms` em `app/services/tailor.py`; `LABELS`,
+  `labels_for` e `unprintable_fields` em `app/services/resume_pdf.py`; `load_profile` em `app/services/profile.py`;
+  `UNTRANSLATED` em `app/services/messages.py` (ADR 0011).
+- **Exceptions:** um verbo mais forte, um sentido mudado ou uma sigla trocada por outra que não quer dizer o mesmo não
+  é pego pelo código, só pelo prompt. Também passa um nome inventado que a nota não listou como falta (ela lista até
+  5), que a vaga também escreve em minúscula (Go e "go") ou numa tradução para o português, o idioma das faltas. Vaga
   sem idioma lido não é traduzida.
 
 ### Fontes e buscas
@@ -263,16 +272,23 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-013: Resumo no boot e a cada 6 horas, em rodadas
 
 - **Rule:** no boot, antes do primeiro ciclo, e depois a cada 6 horas, o resumo lê as vagas dos últimos 7 dias ainda
-  não vistas, dá nota de 10 em 10 e
-  para na primeira rodada com alguma 50+, mandando as daquela rodada numa mensagem. No máximo 5 rodadas; uma rodada
-  com vaga sem nota encerra o resumo. Nenhuma 50+: nenhuma mensagem. Se uma fonte não respondeu, o resumo continua
-  pendente e roda de novo no próximo ciclo.
+  não vistas, dá nota de 10 em 10 e para na primeira rodada com alguma 50+, mandando as daquela rodada numa mensagem.
+  No máximo 5 rodadas. Nenhuma 50+: nenhuma mensagem.
+  - uma fonte que bloqueia a página de uma vaga sai das rodadas seguintes, que continuam com as outras fontes;
+  - com a IA fora, nenhuma página de vaga é aberta, e as vagas esperam;
+  - entre dois resumos completos, só as fontes que ficaram para trás são lidas de novo: a que não respondeu, a cada
+    ciclo até responder; a que ficou com vaga sem nota, 1 hora depois, no máximo 3 vezes;
+  - com todas as fontes ou todos os canais fora, o resumo continua pendente e roda de novo no próximo ciclo.
 - **Why:** o deploy já traz as vagas que batem com o currículo, sem esperar 6 horas: o primeiro ciclo só faz a
   baseline (BR-004), e sem o resumo no boot nada chegaria. Sete dias deixam de fora a vaga antiga, que costuma
-  estar preenchida. Um resumo gasta até 50 notas, então cada deploy também gasta.
-- **Enforced in:** `DIGEST_WINDOW_SECONDS`, `DIGEST_EVERY`, `MAX_DIGEST_ROUNDS` e `Watcher._digest` em
-  `app/services/watcher.py`.
-- **Exceptions:** cada deploy zera o relógio de 6 horas. Sem `STATE_FILE`, o deploy esquece o que já foi enviado, e
+  estar preenchida. Um resumo gasta até 50 notas, então cada deploy também gasta. Uma
+  fonte com problema não pode calar as outras nem fazê-las gastar notas e leituras de novo, e o limite de 3 vezes evita
+  insistir num bloqueio longo.
+- **Enforced in:** `DIGEST_WINDOW_SECONDS`, `DIGEST_EVERY`, `MAX_DIGEST_ROUNDS`, `DIGEST_RETRY_AFTER`,
+  `MAX_DIGEST_RETRIES`, `Watcher.digest_if_due` e `Watcher._digest` em `app/services/watcher.py`; `ChatModel.available`
+  em `app/services/llm.py`.
+- **Exceptions:** a IA só é dada como fora depois de falhas seguidas, então as primeiras vagas de uma queda ainda abrem
+  a página. O `/resumo` não marca nova leitura. Cada deploy zera o relógio de 6 horas. Sem `STATE_FILE`, o deploy esquece o que já foi enviado, e
   o resumo do boot pode mandar de novo uma vaga dos últimos 7 dias.
 
 ### BR-014: Comandos só do chat configurado
@@ -337,12 +353,13 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-020: Aviso de fonte caída
 
 - **Rule:** uma fonte que falha por 1 hora seguida gera **um** aviso com o nome dela, e não repete até ela voltar. Cada
-  fonte tem o próprio relógio. Página 200 sem vaga reconhecida conta como falha; busca sem resultado é "0 vagas".
+  fonte tem o próprio relógio, e toda leitura conta (ciclo, resumo ou `/vagas`): uma que responde zera o relógio.
+  Página 200 sem vaga reconhecida conta como falha; busca sem resultado é "0 vagas".
   Com `ADMIN_EMAIL_TO`, o aviso vai só para esse email; se ele falhar, o próximo ciclo tenta de novo, e nunca pelos canais
   das vagas. Vazia, vai pelos canais das vagas. O título leva o nome do serviço.
 - **Why:** um bloqueio não pode passar em silêncio, mas o 429 do IP do Railway costuma sumir em 15-30 minutos.
   O aviso é técnico: interessa a quem opera o robô, e não a quem recebe as vagas.
-- **Enforced in:** `SOURCE_DOWN_ALERT_AFTER` e `Watcher._track_source_health` em `app/services/watcher.py`;
+- **Enforced in:** `SOURCE_DOWN_ALERT_AFTER`, `Watcher._read_sources` e `Watcher._track_source_health` em `app/services/watcher.py`;
   `run` em `app/main.py`.
 - **Exceptions:** um restart zera o relógio, e o aviso de uma fonte ainda fora pode chegar de novo.
 

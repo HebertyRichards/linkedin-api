@@ -34,6 +34,10 @@ class ChatModel(Protocol):
 
     model: str
 
+    def available(self) -> bool:
+        """False while every model is known to be down (open breaker): asking now would give None."""
+        ...
+
     async def complete[Reply: BaseModel](
         self, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
     ) -> Reply | None:
@@ -91,6 +95,9 @@ class ChatClient:
         self._breaker = CircuitBreaker(
             failure_threshold=3, recovery_timeout=60.0, max_recovery_timeout=3600.0, name=f"llm {model}"
         )
+
+    def available(self) -> bool:
+        return self._breaker.available()
 
     async def complete[Reply: BaseModel](
         self, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
@@ -185,6 +192,9 @@ class FallbackChat:
         self._primary = primary
         self._fallback = fallback
         self.model = primary.model
+
+    def available(self) -> bool:
+        return self._primary.available() or self._fallback.available()
 
     async def complete[Reply: BaseModel](
         self, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
