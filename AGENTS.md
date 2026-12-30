@@ -4,7 +4,7 @@ Guide for AI agents (and humans) working in this repository. **These rules take 
 default behavior.** Goal: small changes in the style of the existing code, without overengineering.
 
 A single-process asyncio **worker**: it polls the public job searches of LinkedIn, Gupy, Remotar, Himalayas,
-Workable and Sólides (all at once, every cycle), scores the new jobs
+Workable, Sólides and InfoJobs (all at once, every cycle), scores the new jobs
 (any kind of application; it never applies) and alerts by email (Resend), WhatsApp (Evolution API) or Telegram
 (Bot API). No HTTP server and no database. What is in and out of scope: [SCOPE.md](SCOPE.md). Business rules,
 each with its reason and the file that enforces it: [CONTEXT.md](CONTEXT.md). Hard-to-reverse decisions and
@@ -43,15 +43,16 @@ app/
   schemas/resume.py        # resume YAML without the contact block (the only part an LLM sees); Profile = resume + contact
   sources/                 # JobSource protocol + DetailsCache + linkedin_guest (public search page) +
                            # gupy_portal (__NEXT_DATA__ JSON of portal.gupy.io) + remotar, himalayas,
-                           # workable (public JSON) + solides (its public MCP server, plain JSON-RPC); the
-                           # enabled ones read on every cycle, at the same time; factory (build_sources)
+                           # workable (public JSON) + solides (its public MCP server, plain JSON-RPC) +
+                           # infojobs (public search page and job page); the enabled ones read
+                           # on every cycle, at the same time; factory (build_sources)
   channels/                # Notifier protocol + email (Resend) + whatsapp (Evolution) + telegram (Bot API) +
                            # factory (build_channels)
   services/                # watcher (the cycle), dispatcher (primary -> fallback), messages (text),
                            # profile (reads and checks the resume at boot), ai (builds assessor + tailor),
                            # llm (chat client, one breaker per model), assessor (job score),
                            # tailor (resume for jobs scored 50+), resume_pdf (fpdf2 render),
-                           # form_text (the same resume as text for the typed fields of Gupy and Sólides, one
+                           # form_text (the same resume as text for the typed fields of Gupy, Sólides and InfoJobs, one
                            # `FORMS` entry each; also for a LinkedIn job that applies on Gupy, found by
                            # GupyPortalSource.find_same),
                            # daily_report (optional, ADMIN_EMAIL_TO: its own task) + report_pdf

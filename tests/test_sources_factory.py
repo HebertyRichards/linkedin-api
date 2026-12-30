@@ -14,6 +14,7 @@ HOSTS: dict[Source, str] = {
     "himalayas": "himalayas.app",
     "workable": "jobs.workable.com",
     "solides": "mcp.solides.com.br",
+    "infojobs": "www.infojobs.com.br",
 }
 
 

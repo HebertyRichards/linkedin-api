@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.schemas.resume import LANGUAGE
 
-Source = Literal["linkedin", "gupy", "remotar", "himalayas", "workable", "solides"]
+Source = Literal["linkedin", "gupy", "remotar", "himalayas", "workable", "solides", "infojobs"]
 SOURCE_LABELS: dict[Source, str] = {
     "linkedin": "LinkedIn",
     "gupy": "Gupy",
@@ -15,6 +15,7 @@ SOURCE_LABELS: dict[Source, str] = {
     "himalayas": "Himalayas",
     "workable": "Workable",
     "solides": "Sólides",
+    "infojobs": "InfoJobs",
 }
 _DIGITS = re.compile(r"\d{1,20}")
 # The id is all the link is built from, so each source's id has the exact shape of its link's variable part.
@@ -25,6 +26,7 @@ _ID_SHAPES: dict[Source, re.Pattern[str]] = {
     "himalayas": re.compile(r"[a-z0-9-]{1,100}/[a-z0-9-]{1,100}"),  # company slug / job slug
     "workable": re.compile(r"[A-Za-z0-9]{6,40}"),  # the short code of jobs.workable.com/view/<code>
     "solides": _DIGITS,
+    "infojobs": _DIGITS,
 }
 
 MAX_TEXT = 200
@@ -81,6 +83,9 @@ class Job(BaseModel):
             return f"https://jobs.workable.com/view/{self.id}"
         if self.source == "solides":
             return f"https://vagas.solides.com.br/vaga/{self.id}"
+        if self.source == "infojobs":
+            # The site reads only the id: any words open the same page.
+            return f"https://www.infojobs.com.br/vaga-de-emprego__{self.id}.aspx"
         return f"https://www.linkedin.com/jobs/view/{self.id}/"
 
 

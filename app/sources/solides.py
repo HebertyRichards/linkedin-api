@@ -5,7 +5,7 @@ that fails still answers 200, with the error in the body.
 """
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -14,7 +14,7 @@ from app.errors import CircuitOpenError, SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.services.workplace import STATES
 from app.sources.base import JSON_HEADERS, TIMEOUT_SECONDS, Listed, TermSearchSource
-from app.utils.local_time import LOCAL
+from app.utils.local_time import end_of_next_day
 from app.utils.place import in_place
 
 MCP_URL = "https://mcp.solides.com.br/ats/candidate"
@@ -61,12 +61,6 @@ class _Item(BaseModel):
     def in_location(self, location: str) -> bool:
         city, state = self.place()
         return in_place(location, city=city, state=STATES[state][0] if state else "")
-
-    @property
-    def visible_until(self) -> datetime:
-        """The date has only the day, so the job counts as published up to the end of the next one: none is lost, and
-        the ones already seen are not sent again (BR-003)."""
-        return datetime.combine(self.publicado_em, datetime.min.time(), LOCAL) + timedelta(days=2)
 
 
 class _Details(BaseModel):
@@ -139,7 +133,7 @@ class SolidesSource(TermSearchSource):
         opens = item.id.isdecimal()
         return Listed(
             item.job(item.id if opens else "0"),  # left out below; the rest of it is still checked
-            item.visible_until,
+            end_of_next_day(item.publicado_em),
             bool((item.descricao or "").strip()),
             None,
             wanted=opens and item.in_location(location),

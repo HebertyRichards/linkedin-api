@@ -6,9 +6,9 @@ import httpx
 import pytest
 
 from app.errors import UnusableReplyError
-from app.schemas.job import Assessment, Job, JobDetails
+from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
-from app.services.form_text import MAX_SKILLS, gupy_text, solides_text
+from app.services.form_text import MAX_SKILLS, gupy_text, infojobs_text, solides_text
 from app.services.llm import FallbackChat
 from app.services.messages import job_message
 from app.services.resume_pdf import LABELS, latin1, render_pdf
@@ -296,7 +296,14 @@ def test_solides_text_keeps_every_skill(resume: Resume) -> None:
     assert ", ".join(many.habilidades) in solides_text(resume, many, "x")
 
 
-async def test_a_solides_job_gets_only_the_text_of_its_fields_and_no_pdf(resume: Resume, contact: Contact) -> None:
+@pytest.mark.parametrize(
+    ("source", "where", "filename"),
+    [("solides", "na Sólides", "Solides-Acme.txt"), ("infojobs", "no InfoJobs", "InfoJobs-Acme.txt")],
+)
+async def test_a_job_applied_to_by_a_profile_gets_only_the_text_of_its_fields_and_no_pdf(
+    resume: Resume, contact: Contact, source: Source, where: str, filename: str
+) -> None:
+    job = solides_job().model_copy(update={"source": source})
     seen: list[Resume] = []
 
     async def score(job: Job, details: JobDetails, scored: Resume) -> Assessment | None:
@@ -309,22 +316,39 @@ async def test_a_solides_job_gets_only_the_text_of_its_fields_and_no_pdf(resume:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
-        file = await ResumeTailor(chat, resume, contact, today=lambda: TODAY, score=score).tailor(
-            solides_job(), DETAILS
-        )
+        file = await ResumeTailor(chat, resume, contact, today=lambda: TODAY, score=score).tailor(job, DETAILS)
 
     assert file is not None
-    assert (file.attachment.filename, file.attachment.media_type) == ("Solides-Acme.txt", "text/plain")
+    assert (file.attachment.filename, file.attachment.media_type) == (filename, "text/plain")
     text = file.attachment.content.decode()
     for private in ("Ana Exemplo", "00000-0000", "ana@example.com"):
         assert private not in text
     # The second score reads what goes in the fields: every project, and the summary.
     assert [p.id for p in seen[0].projetos] == ["clima", "horta", "feira"] and seen[0].resumo
-    message = job_message([solides_job()], tailored={solides_job().key: file})
-    assert "Texto para colar na Sólides em anexo: Solides-Acme.txt" in message.text
+    message = job_message([job], tailored={job.key: file})
+    assert f"Texto para colar {where} em anexo: {filename}" in message.text
     assert "Gupy" not in message.text and "Currículo ajustado" not in message.text
-    standard = job_message([solides_job()], tailored={solides_job().key: replace(file, standard=True)})
-    assert "Texto padrão para colar na Sólides em anexo" in standard.text
+    standard = job_message([job], tailored={job.key: replace(file, standard=True)})
+    assert f"Texto padrão para colar {where} em anexo" in standard.text
+
+
+def test_infojobs_text_has_every_field_with_the_summary_first(resume: Resume) -> None:
+    many = tailored(resume).model_copy(update={"habilidades": [f"S{n}" for n in range(40)]})
+    text = infojobs_text(resume, many, "Currículo para: Pessoa de Dados · Acme")
+    titles = ["RESUMO PROFISSIONAL", "EXPERIÊNCIA", "FORMAÇÃO", "HABILIDADES", "IDIOMAS"]
+    assert [
+        block.split(" (")[0] for block in text.rstrip("\n").split("\n\n") if block.split(" (")[0] in titles
+    ] == titles
+
+    assert "RESUMO PROFISSIONAL\n\nEngenheira de dados com Go e Kafka.\n\nEXPERIÊNCIA" in text
+    # The same items as on Sólides: every project with its honest label, and what the resume lacks is asked for.
+    solides = solides_text(resume, many, "x")
+    experience = text.split("EXPERIÊNCIA\n\n")[1].split("\n\nHABILIDADES")[0]
+    assert experience == solides.split("EXPERIÊNCIA\n\n")[1].split("\n\nHABILIDADES")[0]
+    assert "Projeto próprio: Painel do Clima" in experience and "Grau: (preencha)" in experience
+    assert ", ".join(many.habilidades) in text  # Gupy's limit of 30 is not InfoJobs'
+    assert text.endswith("IDIOMAS\n\n" + "\n".join(resume.idiomas) + "\n")
+    assert "Sólides" not in text and "Gupy" not in text
 
 
 @pytest.mark.parametrize("found", [True, False], ids=["on-gupy", "not-found"])

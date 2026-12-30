@@ -17,6 +17,7 @@ from app.utils.html_text import html_to_text
             "https://himalayas.app/companies/clash/jobs/desenvolvedor-a-fullstack",
         ),
         ("workable", "jr513vzR29GbUbPCaRd2Dh", "https://jobs.workable.com/view/jr513vzR29GbUbPCaRd2Dh"),
+        ("infojobs", "12330337", "https://www.infojobs.com.br/vaga-de-emprego__12330337.aspx"),
     ],
 )
 def test_each_source_builds_its_link_from_the_id(source: Source, job_id: str, url: str) -> None:
@@ -33,6 +34,7 @@ def test_each_source_builds_its_link_from_the_id(source: Source, job_id: str, ur
         ("himalayas", "Clash/dev"),
         ("workable", "abc/def"),
         ("workable", "x" * 41),
+        ("infojobs", "1.aspx?x=1"),
     ],
 )
 def test_an_id_that_does_not_fit_its_source_is_refused(source: Source, job_id: str) -> None:

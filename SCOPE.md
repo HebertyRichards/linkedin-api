@@ -13,11 +13,11 @@ Quem usa lê o aviso e se candidata por conta própria.
 ## Dentro do escopo
 
 - **Ler vagas** de fontes públicas, sem chave, login nem cookie: LinkedIn (busca `jobs-guest`), Gupy, Remotar,
-  Himalayas, Workable (ADR 0002, ADR 0007) e Sólides (ADR 0016). Quem usa desliga as que não quer por variável
+  Himalayas, Workable (ADR 0002, ADR 0007), Sólides (ADR 0016) e InfoJobs (ADR 0017). Quem usa desliga as que não quer por variável
   (CONTEXT.md, BR-025).
 - **Dar nota** de 0 a 100 a cada vaga nova com uma IA, e descartar as que não valem o aviso (ADR 0012).
 - **Ajustar o currículo** à vaga: PDF para as fontes que pedem arquivo, texto dos campos para a Gupy (ADR 0008),
-  inclusive na vaga do LinkedIn que se candidata lá (ADR 0013), e para a Sólides (ADR 0016).
+  inclusive na vaga do LinkedIn que se candidata lá (ADR 0013), para a Sólides (ADR 0016) e para o InfoJobs (CONTEXT.md, BR-027).
 - **Traduzir o currículo ajustado** para o idioma da vaga, quando ele não é o do YAML (ADR 0011).
 - **Avisar** por email (Resend), WhatsApp (Evolution) ou Telegram (Bot API), com principal e reserva (ADR 0006).
 - **Resumo** das vagas dos últimos 7 dias no boot e a cada 6 horas, e **comandos** no Telegram (`/resumo`, `/vagas`, `/status`).
@@ -57,7 +57,7 @@ Cada item tem a condição em que ele voltaria a ser discutido.
 
 - O worker não controla quanto tempo a fonte leva para mostrar a vaga na busca; o aviso sai no ciclo seguinte.
 - Ler a busca pública viola os termos do LinkedIn (User Agreement §8.2) e pode levar a bloqueio do IP: o risco é de
-  quem roda o worker (ADR 0002). As outras fontes também são páginas ou JSON não oficiais, menos o
+  quem roda o worker (ADR 0002). O InfoJobs também proíbe a leitura automática, com o mesmo risco (ADR 0017). As outras fontes também são páginas ou JSON não oficiais, menos o
   Himalayas e a Sólides; todas podem mudar sem aviso.
 - Robô em número comum de WhatsApp viola os termos do WhatsApp; o risco cai, mas não some, com um número dedicado
   que fala só com o próprio dono.
@@ -76,7 +76,7 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Vaga abaixo de 50, fora do modelo de trabalho escolhido (presencial, por padrão) ou encerrada não chega em canal
     nenhum.
   - Vaga 50+ chega com as duas notas e com o currículo ajustado (o texto dos campos, numa vaga da
-    Gupy ou da Sólides, com o nome do site na mensagem).
+    Gupy, da Sólides ou do InfoJobs, com o nome do site na mensagem).
   - Vaga do LinkedIn com candidatura externa achada na Gupy chega com o texto da Gupy e o link de lá; não achada, ou
     com a Gupy fora, chega com o PDF.
   - Vaga 50+ em outro idioma chega com o anexo nesse idioma, ou no idioma do YAML com "Tradução indisponível".
@@ -85,15 +85,17 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Com `STATE_FILE`, um restart não reenvia vaga já avisada, e a busca que estava atrasada continua a se recuperar.
 - **Fontes**
   - Cada vaga mostra a fonte no fim da linha, e o link abre a vaga certa.
-  - Sem nenhuma variável `SOURCE_*`, as seis fontes são lidas. Com uma em `false`, ela não recebe requisição no ciclo,
+  - Sem nenhuma variável `SOURCE_*`, as sete fontes são lidas. Com uma em `false`, ela não recebe requisição no ciclo,
     no resumo nem no `/vagas`; com todas em `false`, o worker encerra com erro no boot.
   - Todas as fontes ligadas são lidas em todo ciclo, ao mesmo tempo; com o LinkedIn cheio de vagas, o resumo e o `/vagas`
     ainda trazem as das outras.
   - Uma fonte que bloqueia no meio ainda tem todas as buscas lidas em poucos ciclos, e a vaga publicada durante o
     bloqueio chega quando a busca volta (até 24 horas).
   - Uma fonte falhando por 1 hora gera um aviso só dela, e as outras seguem avisando.
-  - Na Gupy e na Sólides, só chegam vagas do `JOB_LOCATION` (ou sem local).
+  - Na Gupy, na Sólides e no InfoJobs, só chegam vagas do `JOB_LOCATION` (ou sem local).
   - Na Sólides, uma sessão expirada não perde a leitura, e a nota usa a descrição completa da vaga.
+  - No InfoJobs, a vaga fora do local, com termo do NOT no título, antiga ou já vista não tem a página aberta, e a que saiu
+    do ar é descartada.
 - **Telegram**
   - Com só `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID`, o worker sobe e o aviso chega.
   - Título com `<`, `&` ou `'` chega intacto; um aviso acima de 4096 caracteres chega inteiro, em várias mensagens.

@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     source_himalayas: bool = Field(default=True)
     source_workable: bool = Field(default=True)
     source_solides: bool = Field(default=True)
+    source_infojobs: bool = Field(default=True)
 
     resend_api_key: SecretStr = Field(default=SecretStr(""))
     email_to: str = Field(default="")
@@ -185,7 +186,7 @@ class Settings(BaseSettings):
         if not self.sources:
             raise ValueError(
                 "no source is on: set SOURCE_LINKEDIN, SOURCE_GUPY, SOURCE_REMOTAR, SOURCE_HIMALAYAS, "
-                "SOURCE_WORKABLE or SOURCE_SOLIDES to true"
+                "SOURCE_WORKABLE, SOURCE_SOLIDES or SOURCE_INFOJOBS to true"
             )
         resume_sources = sum(map(bool, (self.resume_file, self.resume_yaml.get_secret_value())))
         if resume_sources > 1:
@@ -227,6 +228,7 @@ class Settings(BaseSettings):
             "himalayas": self.source_himalayas,
             "workable": self.source_workable,
             "solides": self.source_solides,
+            "infojobs": self.source_infojobs,
         }
         return [name for name, on in switches.items() if on]
 
