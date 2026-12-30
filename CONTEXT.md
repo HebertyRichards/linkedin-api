@@ -35,8 +35,9 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** com a IA fora, a cota esgotada ou a página da vaga indisponível, a vaga não sai nem é marcada: o próximo
   ciclo ou resumo dá a nota. Uma página que falha 3 vezes sem bloqueio (quebrada) é desistida e marcada. Quando só
-  o currículo ajustado falha, a vaga sai com "Currículo ajustado indisponível". Resposta inválida (a IA respondeu, mas
-  não com o JSON pedido) não é IA fora:
+  o currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado indisponível", sem anexo, é
+  só para quando nem o padrão pôde ser gerado, ou quando a vaga já tem nota e a página está fora na hora do envio.
+  Resposta inválida (a IA respondeu, mas não com o JSON pedido) não é IA fora:
   - o 400 de JSON inválido ou cortado ganha uma nova tentativa no mesmo modelo; depois dela, ou num 200 com JSON
     inválido, a reserva responde, quando configurada;
   - se nenhum modelo deu uma nota válida e nenhum estava fora, conta 1 para a vaga; com 3, ela é desistida e marcada,
@@ -93,9 +94,15 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   fora nessa hora, a vaga sai sem a segunda nota. Se a segunda nota ficar abaixo da base, o anexo é o currículo
   padrão (resumo, ordem, projeto e habilidades da base), e a mensagem diz isso em vez de mostrar a nota menor. As
   duas notas são dadas no idioma do YAML, antes da tradução (BR-021).
+  - o currículo padrão também vai quando o ajuste falha (IA fora, resposta inválida ou arquivo que não pôde ser gerado).
+    A mensagem diz "Falha ao montar o currículo ajustado. O padrão vai em anexo." e não há segunda nota. Vale para o PDF
+    e para o texto dos campos;
+  - esse padrão é traduzido (BR-021) se a IA ainda responde; se foi o arquivo que falhou, ele vai no idioma do YAML;
+  - ele não fica guardado: se nenhum canal aceitar a mensagem, a próxima tentativa pede o ajuste à IA de novo.
 - **Why:** quem recebe precisa saber quanto vale o arquivo enviado e o que melhorar. O ajuste só escolhe e reordena o
   que o currículo já tem: o que ainda falta depois dele falta no próprio currículo, e uma diferença grande entre as
-  duas notas é ruído da IA, não uma melhora.
+  duas notas é ruído da IA, não uma melhora. Na falha do ajuste, a vaga vale a candidatura do mesmo jeito, e a nota
+  dela já é a do currículo padrão.
 - **Enforced in:** `JobAssessor.score_resume` em `app/services/assessor.py`; `ResumeTailor.tailor` em
   `app/services/tailor.py`; `_resume_lines` em `app/services/messages.py`.
 - **Exceptions:** none
@@ -449,6 +456,11 @@ A nota de 0 a 100 da vaga contra o currículo base; decide o envio.
 
 **Nota do currículo ajustado**:
 A nota da mesma vaga contra o que vai no anexo; só informa. Abaixo da nota base, vai o currículo padrão.
+
+**Currículo padrão**:
+O currículo base no formato do anexo, com o resumo e a ordem do YAML, sem escolha da IA. Vai quando o ajustado falha ou
+tira nota menor que a base.
+_Avoid_: currículo original
 
 **Currículo base**:
 O YAML de `RESUME_FILE` ou `RESUME_YAML`, sem o bloco `contato` quando vai para a IA.
