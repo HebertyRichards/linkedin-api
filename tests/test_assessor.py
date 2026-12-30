@@ -416,6 +416,158 @@ async def test_a_job_that_names_no_resume_technology_scores_at_most_30(
     assert result is not None and result.score == score
 
 
+def skilled(*skills: str, title: str = "Profissional") -> Resume:
+    """A resume whose only skills are these: none of the terms of RESUME_YAML is left to match a job."""
+    base = parse_resume(RESUME_YAML)
+    return base.model_copy(
+        update={
+            "titulo": title,
+            "resumo": "Perfil de exemplo.",
+            "experiencias": [
+                base.experiencias[0].model_copy(update={"cargo": title, "tecnologias": [], "destaques": []})
+            ],
+            "projetos": [],
+            "habilidades": {"principais": list(skills)},
+            "habilidades_sob_demanda": [],
+        }
+    )
+
+
+def scored(evidence: object, score: int = 95) -> httpx.Response:
+    verdict = {"score": score, "workplace": "remote", "reasons": "Atende.", "gaps": [], "evidence": evidence}
+    return reply(json.dumps(verdict))
+
+
+def pair(job_text: str, resume_text: str) -> list[dict[str, str]]:
+    return [{"job": job_text, "resume": resume_text}]
+
+
+@pytest.mark.parametrize(
+    ("resume", "title", "description", "evidence"),
+    [
+        (
+            skilled("Enfermagem", "Hemodiálise", "Sinais vitais", title="Enfermeira"),
+            "Enfermeira UTI",
+            "COREN ativo e experiência em terapia intensiva.",
+            pair("Enfermeira UTI", "Enfermeira"),
+        ),
+        (
+            skilled("COREN ativo", "Administração de medicamentos", "Curativos"),
+            "Técnico(a)",
+            "Exige COREN, administrar medicação e realizar curativo.",
+            pair("administrar medicação", "Administração de medicamentos"),
+        ),
+        (
+            skilled("CRC ativo", "Conciliação bancária"),
+            "Analista",
+            "Exige CRC. Fará conciliações bancárias.",
+            pair("conciliacoes  BANCÁRIAS.", "conciliação bancária"),  # case, accents, spaces and marks do not count
+        ),
+        (
+            skilled("Conciliação bancária"),
+            "Analista",
+            "Fará conciliac\u0327a\u0303o de contas.",  # the accents apart from the letters
+            pair("conciliação de contas", "Conciliação bancária"),
+        ),
+        (skilled("CNH categoria E"), "Carreteiro", "Exige CNH E.", pair("CNH E", "CNH categoria E")),
+        (skilled("Negociação B2B"), "Externo", "Negociar com clientes B2B.", pair("clientes B2B", "Negociação B2B")),
+        (skilled("Hemodiálise"), "Nurse", "Hemodialysis experience.", pair("Hemodialysis", "Hemodiálise")),
+        (
+            skilled("Curativos"),
+            "Técnico(a)",
+            "Realizar curativo.",
+            [
+                *pair("troca de curativo", "Curativos"),
+                *pair("Realizar curativo", "Curativos"),
+            ],  # one good pair is enough
+        ),
+    ],
+    ids=[
+        "enfermeira",
+        "tecnica",
+        "contadora",
+        "split-accents",
+        "motorista",
+        "vendedora",
+        "english-posting",
+        "second-pair",
+    ],
+)
+async def test_a_job_that_asks_the_same_in_other_words_keeps_its_score(
+    resume: Resume, title: str, description: str, evidence: object
+) -> None:
+    assessor, client = assessor_for(lambda _: scored(evidence), resume)
+    async with client:
+        result = await assessor.assess(job(1, title), JobDetails(description=description))
+
+    assert result is not None and result.score == 95
+
+
+@pytest.mark.parametrize(
+    ("skill", "description", "evidence"),
+    [
+        ("Curativos", "Realizar curativo.", []),
+        ("Curativos", "Realizar curativo.", pair("Curativos", "Curativos")),
+        ("Curativos", "Venda externa.", pair("Venda externa", "Vendas")),
+        ("Curativos 日本 leves", "Venda 日本 externa.", pair("", "")),  # letters `plain` drops leave no gap to match
+        ("Curativos", "Venda externa.", pair("Venda", "...")),
+        ("Go", "Google Ads.", pair("Go", "Go")),
+        ("C", "Sistemas em C#.", pair("C", "C")),
+        ("Curativos", "Espanhol (B1).", pair("Espanhol (B1)", "Espanhol (B1)")),
+        ("Curativos", "Vaga de estágio.", pair("estágio", "Estágio")),
+        ("Curativos", "Venda externa.", "Venda externa"),
+        ("Curativos", "Venda externa.", [None, "Venda externa", {"job": "Venda externa"}, {"job": 1, "resume": 2}]),
+    ],
+    ids=[
+        "none",
+        "not-in-the-job",
+        "not-in-the-resume",
+        "empty",
+        "only-punctuation",
+        "go-in-google",
+        "c-in-c-sharp",
+        "language",
+        "sought-level",
+        "not-a-list",
+        "broken-pairs",
+    ],
+)
+async def test_evidence_that_does_not_hold_leaves_the_score_at_30(
+    skill: str, description: str, evidence: object
+) -> None:
+    assessor, client = assessor_for(lambda _: scored(evidence), skilled(skill))
+    async with client:
+        result = await assessor.assess(job(1, "Consultores"), JobDetails(description=description))
+
+    assert result is not None and result.score == 30
+
+
+async def test_a_job_that_names_a_skill_needs_no_evidence_even_a_broken_one(resume: Resume) -> None:
+    assessor, client = assessor_for(lambda _: scored("quebrada"), resume)
+    async with client:
+        result = await assessor.assess(job(1), DETAILS)
+
+    assert result is not None and result.score == 95
+
+
+async def test_the_model_is_asked_for_the_evidence(resume: Resume) -> None:
+    bodies: list[dict[str, dict[str, dict[str, dict[str, object]]]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return reply(GOOD)
+
+    assessor, client = assessor_for(handler, resume)
+    async with client:
+        await assessor.assess(job(1), DETAILS)
+
+    schema = bodies[0]["response_format"]["json_schema"]["schema"]
+    properties, required = schema["properties"], schema["required"]
+    assert isinstance(properties, dict) and isinstance(required, list)
+    assert sorted(properties) == sorted(required)  # strict mode refuses a schema with an optional field
+    assert "evidence" in required
+
+
 @pytest.mark.parametrize(("english_above_resume", "score"), [(True, 50), (False, 90)])
 async def test_a_job_requiring_english_above_the_resume_scores_at_most_50(
     resume: Resume, english_above_resume: bool, score: int

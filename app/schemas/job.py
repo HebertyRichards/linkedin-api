@@ -3,7 +3,7 @@ import json
 import re
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.schemas.resume import LANGUAGE
 
@@ -35,6 +35,7 @@ MAX_TEXT = 200
 MAX_DESCRIPTION = 6000
 MAX_GAPS = 5
 MAX_GAP = 80
+MAX_EVIDENCE = 2
 
 
 class Job(BaseModel):
@@ -114,6 +115,15 @@ class JobDetails(BaseModel):
 Workplace = Literal["remote", "hybrid", "onsite", "unknown"]
 
 
+class Evidence(BaseModel):
+    """What the job asks next to what the resume shows for it, as the LLM copied them: the code checks both."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job: str = Field(max_length=MAX_TEXT)
+    resume: str = Field(max_length=MAX_TEXT)
+
+
 class Assessment(BaseModel):
     """The LLM's verdict on one job. Its output is untrusted: bounded here like source data."""
 
@@ -125,6 +135,7 @@ class Assessment(BaseModel):
     gaps: tuple[str, ...] = Field(default=(), max_length=MAX_GAPS)
     english_above_resume: bool = False  # the job requires English above the resume's level
     language: str | None = None  # ISO 639-1 code of the posting's language; None when unreadable
+    evidence: tuple[Evidence, ...] = ()
 
     @field_validator("reasons", mode="before")
     @classmethod
@@ -144,6 +155,18 @@ class Assessment(BaseModel):
         if not isinstance(v, list):
             return v
         return tuple(clip(item, MAX_GAP) for item in v if isinstance(item, str) and item.strip())[:MAX_GAPS]
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def _readable_pairs(cls, v: object) -> object:
+        # A broken pair must not throw the whole score away: it only proves nothing.
+        pairs: list[Evidence] = []
+        for item in v if isinstance(v, list) else []:
+            try:
+                pairs.append(Evidence.model_validate(item))
+            except ValidationError:
+                continue
+        return tuple(pairs[:MAX_EVIDENCE])
 
 
 class SentJob(BaseModel):

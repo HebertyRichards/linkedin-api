@@ -5,8 +5,9 @@ from datetime import UTC, date, datetime
 from typing import Protocol
 
 from app.schemas.job import SOURCE_LABELS, Assessment, Job, JobDetails
-from app.schemas.resume import Resume
+from app.schemas.resume import Resume, SearchProfile
 from app.services.llm import ChatModel
+from app.utils.place import plain
 
 logger = logging.getLogger(__name__)
 
@@ -16,8 +17,8 @@ _CACHE_SIZE = 500
 # " 17", " 8.2", " 3.x", " 19+", after a space: in "S3" or "EC2" the number is the name. Never years of
 # experience ("5 anos", "3 a 5 anos", "2-3 anos", "3 ou mais anos"), which are a real requirement.
 _YEARS = r"\+?\s*(?:(?:a|-|\u2013|to|ou)\s*\d+\s*|ou mais\s*|or more\s*)?(?:anos?|years?|meses|months)\b"
-# A job text that names none of the resume's technologies has no evidence of fit: the score goes no higher.
-# The prompt says so too, but a model scored a sales posting of one sentence 100 ("nothing is missing").
+# A job with no evidence of fit (see `_has_evidence`) scores no higher. The prompt says so too, but a model scored
+# a sales posting of one sentence 100 ("nothing is missing").
 NO_EVIDENCE_MAX_SCORE = 30
 # A job requiring English above the resume's level scores at most this: still MIN_SCORE (50), so a job that
 # fits in everything else goes out (recruiters reach out for those too), and any other gap drops it. The rule
@@ -48,6 +49,10 @@ Rules:
   avançado a sênior", LinkedIn's "Mid-Senior level") is not a senior role: score it on its requirements.
 - workplace: "onsite" only when the job requires working at the office every day; "hybrid" when it
   mixes office and remote days; "remote" when fully remote; "unknown" when the posting does not say.
+- evidence: up to 2 pairs that back the score. "job" is a requirement or duty of the posting and "resume" is what
+  in the resume meets it, even in other words or in another language. Copy each one word for word from its own
+  text, 1 to 8 words, never translated or rewritten. Leave the list empty when nothing in the resume meets
+  what the job asks, or when the posting is too vague to compare. A language or a level is not evidence.
 - english_above_resume: true only when the job requires (must-have, not nice-to-have) English above the
   level in the resume's "Languages", such as "professional working English", fluent or advanced. A posting
   written in English that does not ask for English is false.
@@ -75,8 +80,17 @@ _RESPONSE_FORMAT = {
                 "gaps": {"type": "array", "items": {"type": "string"}},
                 "english_above_resume": {"type": "boolean"},
                 "language": {"type": "string"},
+                "evidence": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"job": {"type": "string"}, "resume": {"type": "string"}},
+                        "required": ["job", "resume"],
+                        "additionalProperties": False,
+                    },
+                },
             },
-            "required": ["score", "workplace", "reasons", "gaps", "english_above_resume", "language"],
+            "required": ["score", "workplace", "reasons", "gaps", "english_above_resume", "language", "evidence"],
             "additionalProperties": False,
         },
     },
@@ -115,6 +129,13 @@ def without_versions(text: str, names: Iterable[str]) -> str:
     return re.sub(rf"(?<![\w.])({alternatives}){_VERSION}", r"\1", text, flags=re.IGNORECASE)
 
 
+def _words(text: str) -> str:
+    """The words of `text` between single spaces, without accents, case or punctuation: " go " is not in " google "
+    and " c " is not in " c# ". A text without words gives two spaces, which are in no other one."""
+    # The range keeps the accents a text writes apart from the letter, for `plain` to drop.
+    return f" {' '.join(plain(re.sub(r'[^\w+#\u0300-\u036f]+', ' ', text)).split())} "
+
+
 def job_text(job: Job, details: JobDetails) -> str:
     return "\n".join(
         [
@@ -138,6 +159,9 @@ class JobAssessor:
         self._today = today
         self._technologies = technologies(resume)
         self._names = technology_names(self._technologies)
+        no_levels = SearchProfile(niveis=[], modelos_trabalho=[])
+        provable = resume.model_copy(update={"idiomas": [], "perfil_busca": no_levels}).prompt_text(today())
+        self._provable = _words(without_versions(provable, self._technologies))
         self._cache: dict[str, Assessment] = {}
 
     def available(self) -> bool:
@@ -153,10 +177,21 @@ class JobAssessor:
         assessment = await self.score_resume(job, details, self._resume)
         if assessment is None:
             return None
+        if assessment.score > NO_EVIDENCE_MAX_SCORE and not self._has_evidence(job, details, assessment):
+            logger.info("Score of %s capped at %d: no evidence that the resume fits", job.key, NO_EVIDENCE_MAX_SCORE)
+            assessment = assessment.model_copy(update={"score": NO_EVIDENCE_MAX_SCORE})
         if len(self._cache) >= _CACHE_SIZE:
             del self._cache[next(iter(self._cache))]
         self._cache[job.key] = assessment
         return assessment
+
+    def _has_evidence(self, job: Job, details: JobDetails, assessment: Assessment) -> bool:
+        """BR-005: the job names a skill of the resume, or the model copied a real excerpt of each that match."""
+        text = f"{job.title}\n{details.description}"
+        if self._names is not None and self._names.search(text):
+            return True
+        asked = _words(without_versions(text, self._technologies))  # as the model read it, so its copies match
+        return any(_words(pair.job) in asked and _words(pair.resume) in self._provable for pair in assessment.evidence)
 
     async def score_resume(self, job: Job, details: JobDetails, resume: Resume) -> Assessment | None:
         """The score against `resume`, uncached: the tailored resume gets its own, next to the base one's."""
@@ -165,10 +200,6 @@ class JobAssessor:
         assessment = await self._chat.complete(_SYSTEM_PROMPT, prompt, _RESPONSE_FORMAT, Assessment)
         if assessment is None:
             return None
-        text = f"{job.title}\n{details.description}"
-        if assessment.score > NO_EVIDENCE_MAX_SCORE and (self._names is None or not self._names.search(text)):
-            logger.info("Score of %s capped at %d: the job names no resume technology", job.key, NO_EVIDENCE_MAX_SCORE)
-            assessment = assessment.model_copy(update={"score": NO_EVIDENCE_MAX_SCORE})
         if assessment.english_above_resume and assessment.score > ENGLISH_MAX_SCORE:
             logger.info("Score of %s capped at %d: the job requires more English", job.key, ENGLISH_MAX_SCORE)
             assessment = assessment.model_copy(update={"score": ENGLISH_MAX_SCORE})
