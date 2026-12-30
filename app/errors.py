@@ -25,6 +25,10 @@ class RetryableError(Exception):
         self.retry_after = retry_after
 
 
+class UnusableReplyError(Exception):
+    """An LLM answered, but not with the JSON that was asked. It is not down: another model may do better."""
+
+
 class ChannelError(Exception):
     """A channel did not accept the message."""
 

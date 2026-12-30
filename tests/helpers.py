@@ -6,7 +6,7 @@ from pydantic import SecretStr
 
 from app.channels.base import Attachment, Message
 from app.config.settings import Channel, Settings
-from app.errors import SourceUnavailableError
+from app.errors import SourceUnavailableError, UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails, Source, Workplace
 from app.schemas.resume import TailoredResume
 from app.services.dispatcher import Dispatcher
@@ -181,11 +181,16 @@ class FakeAssessor:
         self._scores = scores
         self._cache = cache or {}
         self._default = default
+        self.unusable: set[str] = set()  # job keys whose reply is not the JSON asked (public: a test may change it)
+        self.calls: list[str] = []
 
     def cached(self, job: Job) -> Assessment | None:
         return self._cache.get(job.key)
 
     async def assess(self, job: Job, details: JobDetails) -> Assessment | None:
+        self.calls.append(job.key)
+        if job.key in self.unusable:
+            raise UnusableReplyError("not JSON")
         return self._scores.get(job.key, self._default)
 
 

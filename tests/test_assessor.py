@@ -7,9 +7,11 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.errors import UnusableReplyError
 from app.schemas.job import JobDetails
 from app.schemas.resume import Resume, load_resume, parse_contact, parse_resume
 from app.services.assessor import JobAssessor, technologies, without_versions
+from app.services.llm import FallbackChat
 from tests.helpers import DETAILS, RESUME_YAML, build_chat, job
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -19,6 +21,11 @@ LLM = {"llm_api_key": "gsk_test_key", "resume_file": "curriculo.yaml"}
 def reply(content: str) -> httpx.Response:
     """A chat-completions answer in the OpenAI shape that Groq returns."""
     return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": content}}]})
+
+
+def invalid_json(message: str = "Generated JSON does not match the expected schema.", **extra: str) -> httpx.Response:
+    """Groq's 400 for a reply its own strict schema refused, or cut at the token limit (seen in production)."""
+    return httpx.Response(400, json={"error": {"message": message, "type": "invalid_request_error", **extra}})
 
 
 GOOD = json.dumps({"score": 82, "workplace": "hybrid", "reasons": "Stack parecida.", "gaps": ["Kubernetes"]})
@@ -120,10 +127,142 @@ async def test_quota_window_stops_asking_until_it_passes(resume: Resume) -> None
     ["not json", json.dumps({"score": 150, "workplace": "remote", "reasons": "x", "gaps": []})],
     ids=["not-json", "score-out-of-range"],
 )
-async def test_unusable_reply_is_no_score(resume: Resume, content: str) -> None:
+async def test_an_unusable_reply_is_told_apart_from_the_ai_being_down(resume: Resume, content: str) -> None:
     assessor, client = assessor_for(lambda _: reply(content), resume)
     async with client:
-        assert await assessor.assess(job(1), DETAILS) is None
+        for n in range(5):  # never an outage: the breaker stays closed
+            with pytest.raises(UnusableReplyError):
+                await assessor.assess(job(n), DETAILS)
+
+
+@pytest.mark.parametrize("message", [{"role": "assistant"}, {"content": None}], ids=["no-content", "null-content"])
+async def test_a_200_without_text_is_unusable(resume: Resume, message: dict[str, object]) -> None:
+    body = {"choices": [{"message": message, "finish_reason": "length"}]}
+    assessor, client = assessor_for(lambda _: httpx.Response(200, json=body), resume)
+    async with client:
+        with pytest.raises(UnusableReplyError):
+            await assessor.assess(job(1), DETAILS)
+
+
+PROVIDER_ERROR = {"code": 502, "message": "Provider disconnected"}
+
+
+@pytest.mark.parametrize(
+    "failed",
+    [
+        httpx.Response(200, text="<html>maintenance</html>"),
+        httpx.Response(200, json={"error": PROVIDER_ERROR}),
+        httpx.Response(200, json={"choices": [{"message": {"content": '{"sco'}, "finish_reason": "error"}]}),
+        httpx.Response(200, json={"choices": [{"message": {"content": None}, "error": PROVIDER_ERROR}]}),
+    ],
+    ids=["not-the-api", "no-choices", "cut-by-an-error", "error-in-the-choice"],
+)
+async def test_a_provider_error_inside_a_200_is_the_ai_down(resume: Resume, failed: httpx.Response) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return failed
+
+    assessor, client = assessor_for(handler, resume)
+    async with client:
+        for n in range(5):
+            assert await assessor.assess(job(n), DETAILS) is None  # the job waits: never counted against it
+
+    assert calls == 3  # and like any outage, it opens the breaker
+
+
+@pytest.mark.parametrize("bad", [reply("not json"), invalid_json()], ids=["200", "400"])
+@pytest.mark.parametrize(
+    ("primary", "fallback", "expected"),
+    [
+        ("bad", "good", "score"),
+        ("bad", "bad", "unusable"),
+        ("bad", "down", "waits"),
+        ("down", "bad", "waits"),
+    ],
+)
+async def test_the_fallback_also_covers_an_unusable_reply(
+    resume: Resume, bad: httpx.Response, primary: str, fallback: str, expected: str
+) -> None:
+    answers = {"good": reply(GOOD), "bad": bad, "down": httpx.Response(429, headers={"retry-after": "3600"})}
+    hosts = {"api.groq.com": answers[primary], "openrouter.ai": answers[fallback]}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: hosts[r.url.host])) as client:
+        chat = FallbackChat(
+            build_chat(client, model="openai/gpt-oss-20b"),
+            build_chat(client, model="openai/gpt-oss-20b:free", url="https://openrouter.ai/api/v1"),
+        )
+        assessor = JobAssessor(chat, resume)
+        if expected == "unusable":
+            with pytest.raises(UnusableReplyError):
+                await assessor.assess(job(1), DETAILS)
+        else:
+            result = await assessor.assess(job(1), DETAILS)
+            assert (result is not None) is (expected == "score")
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        invalid_json("any text", code="json_validate_failed"),
+        invalid_json("Generated JSON does not match the expected schema. missing properties: 'language'"),
+        invalid_json("max completion tokens reached before generating a valid document"),
+    ],
+    ids=["code", "schema-message", "cut-message"],
+)
+async def test_a_400_of_invalid_json_is_asked_once_more(resume: Resume, refused: httpx.Response) -> None:
+    answers = iter([refused, reply(GOOD)])
+    assessor, client = assessor_for(lambda _: next(answers), resume)
+    async with client:
+        result = await assessor.assess(job(1), DETAILS)
+
+    assert result is not None and result.score == 82
+
+
+async def test_invalid_json_never_turns_the_ai_off(resume: Resume, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1000.0
+    monkeypatch.setattr("app.utils.circuit_breaker.time.monotonic", lambda: now)
+    answers = iter([httpx.Response(401)] * 3 + [invalid_json()] * 8 + [reply(GOOD)])
+    assessor, client = assessor_for(lambda _: next(answers), resume)
+    async with client:
+        for n in range(3):
+            assert await assessor.assess(job(n), DETAILS) is None
+        now += 61  # half open: a single failure would turn the AI off again, for twice as long
+        for n in range(4):
+            with pytest.raises(UnusableReplyError):
+                await assessor.assess(job(n), DETAILS)
+        result = await assessor.assess(job(9), DETAILS)
+
+    assert result is not None
+
+
+@pytest.mark.parametrize("status", [400, 401, 403])
+async def test_any_other_refusal_is_not_asked_again_and_turns_the_ai_off(resume: Resume, status: int) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status, json={"error": {"message": "invalid JSON schema for response_format"}})
+
+    assessor, client = assessor_for(handler, resume)
+    async with client:
+        for n in range(5):
+            assert await assessor.assess(job(n), DETAILS) is None
+
+    assert calls == 3
+
+
+async def test_the_text_of_an_invalid_reply_is_never_logged(resume: Resume, caplog: pytest.LogCaptureFixture) -> None:
+    refused = invalid_json(code="json_validate_failed", failed_generation="Trabalhou na Padaria Modelo")
+    assessor, client = assessor_for(lambda _: refused, resume)
+    async with client:
+        with pytest.raises(UnusableReplyError):
+            await assessor.assess(job(1), DETAILS)
+
+    assert "openai/gpt-oss-20b" in caplog.text
+    assert "Padaria Modelo" not in caplog.text
 
 
 async def test_refused_request_is_logged_without_the_key(resume: Resume, caplog: pytest.LogCaptureFixture) -> None:

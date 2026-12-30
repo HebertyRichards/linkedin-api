@@ -35,10 +35,19 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** com a IA fora, a cota esgotada ou a página da vaga indisponível, a vaga não sai nem é marcada: o próximo
   ciclo ou resumo dá a nota. Uma página que falha 3 vezes sem bloqueio (quebrada) é desistida e marcada. Quando só
-  o currículo ajustado falha, a vaga sai com "Currículo ajustado indisponível".
-- **Why:** mandar vaga sem nota volta a encher o canal de ruído; uma página quebrada não pode ocupar todo resumo.
-- **Enforced in:** `Watcher._assess` e `_MAX_PAGE_FAILURES` em `app/services/watcher.py`; `RESUME_DOWN` em
-  `app/services/messages.py`.
+  o currículo ajustado falha, a vaga sai com "Currículo ajustado indisponível". Resposta inválida (a IA respondeu, mas
+  não com o JSON pedido) não é IA fora:
+  - o 400 de JSON inválido ou cortado ganha uma nova tentativa no mesmo modelo; depois dela, ou num 200 com JSON
+    inválido, a reserva responde, quando configurada;
+  - se nenhum modelo deu uma nota válida e nenhum estava fora, conta 1 para a vaga; com 3, ela é desistida e marcada,
+    com aviso no log. A contagem é separada da de páginas e zera quando o worker reinicia;
+  - com a principal ou a reserva fora, a vaga espera e nada é contado. Erro do provedor dentro de uma resposta 200 é
+    IA fora, mesmo que venha com um pedaço de texto;
+  - no currículo ajustado, na segunda nota ou na tradução, a resposta inválida nunca descarta a vaga.
+- **Why:** mandar vaga sem nota volta a encher o canal de ruído; uma página quebrada, ou uma vaga que sempre provoca
+  resposta inválida, não pode ocupar todo resumo.
+- **Enforced in:** `Watcher._assess` e `_MAX_JOB_FAILURES` em `app/services/watcher.py`; `ChatClient` e `FallbackChat` em
+  `app/services/llm.py`; `RESUME_DOWN` em `app/services/messages.py`.
 - **Exceptions:** none
 
 ### BR-003: Vaga é marcada como vista só depois que um canal aceitou
@@ -47,7 +56,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   e o próximo ciclo tenta de novo.
 - **Why:** perder uma vaga é pior que recebê-la duas vezes ("pelo menos uma vez").
 - **Enforced in:** `Watcher._notify` e `Watcher._digest` em `app/services/watcher.py`.
-- **Exceptions:** vaga descartada (BR-001) e página desistida (BR-002) são marcadas sem envio.
+- **Exceptions:** vaga descartada (BR-001) e vaga desistida (BR-002) são marcadas sem envio.
 
 ### BR-004: A primeira leitura de uma busca é baseline
 
@@ -270,7 +279,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   encerrada, que fica de fora.
 - **Why:** é uma consulta: não pode tirar do resumo uma vaga 50+, que depois sai com o currículo.
 - **Enforced in:** `LIST_SIZE` e `Watcher.list_now` em `app/services/watcher.py`.
-- **Exceptions:** com a IA ou a fonte fora, a vaga aparece sem nota.
+- **Exceptions:** com a IA ou a fonte fora, ou com resposta inválida da IA, a vaga aparece sem nota.
 
 ### Canais
 
@@ -356,7 +365,7 @@ Números que o código segue; mudar um deles é mudar uma regra.
 |---|---|---|---|
 | LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 429 ou 999 abre na hora; respeita `Retry-After` |
 | Gupy, Remotar, Himalayas, Workable, Sólides | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
-| IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado |
+| IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado; JSON inválido do modelo (200 ou 400) não é falha; erro do provedor dentro de um 200 é |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |
 | Evolution | 5 falhas | 30 s | sem idempotência: repete só se a conexão falhou antes do envio, ou em 5xx |
 | Telegram | 5 falhas | 30 s | 429 com `retry_after` até 30 s espera e repete; acima disso, a reserva assume |

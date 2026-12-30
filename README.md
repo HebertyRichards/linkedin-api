@@ -75,7 +75,8 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   [ADR 0012](docs/adr/0012-gemini-pago-como-principal-e-groq-como-reserva.md)) lê a página da vaga e o currículo sem o
   bloco de contato. Vaga abaixo de 50, encerrada ou fora do modelo de trabalho escolhido é marcada como vista e nunca
   sai. Com a IA ou a página da vaga fora do ar, a vaga não sai nem é marcada: um próximo ciclo ou resumo dá a nota (uma
-  página que falha 3 vezes sem ser bloqueio é deixada de lado).
+  página que falha 3 vezes sem ser bloqueio é deixada de lado, e também a vaga em que a IA responde 3 vezes com uma nota
+  inválida).
 - **Você escolhe o modelo de trabalho.** Por padrão saem vagas remotas de qualquer lugar e híbridas em qualquer lugar do
   Brasil, e nenhuma presencial. As variáveis `WORKPLACE_*` mudam isso por estado.
 - **Toda vaga enviada leva um currículo ajustado a ela,** em PDF anexado ao email, com uma prévia no aviso (resumo,

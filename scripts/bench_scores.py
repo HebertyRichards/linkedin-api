@@ -17,7 +17,7 @@ from collections import Counter
 import httpx
 
 from app.config.settings import get_settings
-from app.errors import SourceUnavailableError
+from app.errors import SourceUnavailableError, UnusableReplyError
 from app.services.ai import build_ai
 from app.services.profile import load_profile
 from app.services.tailor import MIN_SCORE
@@ -49,7 +49,11 @@ async def bench(limit: int) -> None:
                     continue
                 if details.closed:
                     continue
-                base = await assessor.assess(job, details)
+                try:
+                    base = await assessor.assess(job, details)
+                except UnusableReplyError as e:
+                    print(f"{source.name} {job.title}: sem nota (resposta inválida: {e})")
+                    continue
                 if base is None:
                     print(f"{source.name} {job.title}: sem nota (IA fora)")
                     continue

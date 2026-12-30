@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from app.errors import CircuitOpenError, SourceUnavailableError
+from app.errors import CircuitOpenError, SourceUnavailableError, UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.services.assessor import Assessor
 from app.services.dispatcher import Dispatcher
@@ -40,9 +40,10 @@ DIGEST_EVERY = timedelta(hours=6)
 MAX_DIGEST_ROUNDS = 5
 # /vagas on Telegram: this many jobs of any date, each with its score, whatever the score.
 LIST_SIZE = 20
-# A job page failing this many times without a block (broken page) is given up: marked as seen, never sent.
-_MAX_PAGE_FAILURES = 3
-# Bound for the failure counts; past it they are forgotten (worst case a broken page gets 3 more tries).
+# A job page failing this many times without a block (broken page), or a job whose score reply is invalid JSON this
+# many times, is given up: marked as seen, never sent.
+_MAX_JOB_FAILURES = 3
+# Bound for each failure count; past it they are forgotten (worst case a broken page gets 3 more tries).
 _FAILURES_LIMIT = 1000
 _ANY_BUT_ONSITE = WorkplaceFilter()
 # The seconds back that a read asks for, by source and search (None: any date).
@@ -99,6 +100,19 @@ class ListResult:
     scored: int  # of those, the ones with a score (the others: job page or LLM down)
 
 
+def _given_up(job: Job, failures: dict[str, int], what: str) -> bool:
+    """Counts one more failure of the job in `failures` (job key -> count). True when the job is given up."""
+    if len(failures) > _FAILURES_LIMIT:
+        failures.clear()
+    count = failures.get(job.key, 0) + 1
+    failures[job.key] = count
+    if count < _MAX_JOB_FAILURES:
+        return False
+    logger.warning(f"{what} of %s failed %d times: given up", job.key, count)
+    del failures[job.key]
+    return True
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -142,6 +156,7 @@ class Watcher:
         self._job_page_spacing = job_page_spacing
         self._clock = clock
         self._page_failures: dict[str, int] = {}
+        self._reply_failures: dict[str, int] = {}
         self._failing_since: dict[Source, datetime] = {}
         self._down_alert_sent: set[Source] = set()
         self._next_search: dict[Source, int] = {}  # where each source's next read starts (BR-024)
@@ -253,7 +268,8 @@ class Watcher:
                         closed.append(job.key)  # marked, so the next /vagas does not open its page again
                         continue
                     if details is not None:
-                        assessment = await self._assessor.assess(job, details)
+                        with contextlib.suppress(UnusableReplyError):  # listed without a score, and not counted
+                            assessment = await self._assessor.assess(job, details)
                 listed.append(job)
                 if assessment is not None:
                     scores[job.key] = assessment
@@ -373,8 +389,8 @@ class Watcher:
 
         Low-scored, unwanted-workplace (BR-001) and closed jobs are dropped and marked as seen: they never go out.
         A job without a score (job page or LLM down) is pending: neither sent nor marked, so the next run scores it.
-        Only a job page that keeps failing without a block gives up after _MAX_PAGE_FAILURES, so it cannot fill every
-        digest.
+        A job gives up after _MAX_JOB_FAILURES only when its page keeps failing without a block or its score reply
+        keeps coming as invalid JSON (BR-002), so it cannot fill every digest. The LLM down never counts.
         """
         scores: dict[str, Assessment] = {}
         tailored: dict[str, TailoredFile] = {}
@@ -389,14 +405,20 @@ class Watcher:
             if assessment is None and job.source not in pages.blocked:
                 details = await self._page(job, pages)
                 if details is None:
-                    if job.source not in pages.blocked and self._page_failed(job):
+                    if job.source not in pages.blocked and _given_up(job, self._page_failures, "Job page"):
                         closed.add(job.key)
                         continue
                 elif details.closed:
                     closed.add(job.key)  # no score needed: it is dropped, so no quota spent
                     continue
                 else:
-                    assessment = await self._assessor.assess(job, details)
+                    try:
+                        assessment = await self._assessor.assess(job, details)
+                    except UnusableReplyError as e:
+                        logger.warning("Score of %s: unusable reply: %s", job.key, e)
+                        if _given_up(job, self._reply_failures, "Score"):
+                            closed.add(job.key)
+                            continue
             if assessment is None:
                 pending += 1
                 continue
@@ -421,7 +443,7 @@ class Watcher:
             self._store.mark(dropped, now)
             await self._store.save()
             logger.info(
-                "Dropped %d job(s) scored below %d, %d outside the wanted workplace and %d closed",
+                "Dropped %d job(s) scored below %d, %d outside the wanted workplace and %d closed or given up",
                 len(low),
                 MIN_SCORE,
                 len(unwanted),
@@ -450,18 +472,6 @@ class Watcher:
             if e.blocked:
                 pages.blocked.add(job.source)
             return None
-
-    def _page_failed(self, job: Job) -> bool:
-        """Counts a job page failure that was not a block. True when the job is given up."""
-        if len(self._page_failures) > _FAILURES_LIMIT:
-            self._page_failures.clear()
-        failures = self._page_failures.get(job.key, 0) + 1
-        self._page_failures[job.key] = failures
-        if failures < _MAX_PAGE_FAILURES:
-            return False
-        logger.warning("Job page of %s failed %d times: given up", job.key, failures)
-        del self._page_failures[job.key]
-        return True
 
     async def _notify(self, jobs: list[Job], now: datetime) -> bool:
         """False: every channel is down, and the jobs left are not marked as seen."""
