@@ -582,6 +582,69 @@ async def test_a_job_page_that_keeps_failing_is_given_up() -> None:
     assert source.detail_calls == [job(1).key] * 3
 
 
+async def test_a_job_whose_score_reply_is_always_unusable_is_given_up(caplog: pytest.LogCaptureFixture) -> None:
+    store, email = SeenStore(None), FakeNotifier("email")
+    source = FakeSource([[], [job(1), job(2)]])
+    assessor = FakeAssessor({}, default=assessment(80))
+    assessor.unusable = {job(1).key}
+    watcher = make_watcher(source, [email], store=store, assessor=assessor)
+
+    for _ in range(3):
+        await watcher.cycle()
+    assert not store.is_seen(job(1).key)  # 2 unusable replies: it still waits
+
+    await watcher.cycle()
+    await watcher.cycle()
+    assert store.is_seen(job(1).key)
+    assert assessor.calls.count(job(1).key) == 3
+    assert _keys(email) == [job(2).key]  # the good job is not held by the other one
+    assert f"{job(1).key} failed 3 times: given up" in caplog.text
+
+
+async def test_the_ai_down_never_gives_a_job_up() -> None:
+    store, email = SeenStore(None), FakeNotifier("email")
+    assessor = FakeAssessor({job(1).key: assessment(80)})
+    source = FakeSource([[], [job(1)]])
+    watcher = make_watcher(source, [email], store=store, assessor=FakeAssessor({}))
+
+    for _ in range(20):
+        await watcher.cycle()
+    assert not store.is_seen(job(1).key)
+
+    watcher._assessor = assessor
+    await watcher.cycle()
+    assert _keys(email) == [job(1).key]
+
+
+async def test_a_broken_page_and_an_unusable_reply_are_counted_apart() -> None:
+    store = SeenStore(None)
+    source = FakeSource([[], [job(1)]], details=SourceUnavailableError("status 500"))
+    assessor = FakeAssessor({}, default=assessment(80))
+    assessor.unusable = {job(1).key}
+    watcher = make_watcher(source, [FakeNotifier("email")], store=store, assessor=assessor)
+
+    for _ in range(3):
+        await watcher.cycle()  # the baseline, then 2 page failures
+    source.details = DETAILS
+    await watcher.cycle()
+    await watcher.cycle()  # and 2 unusable replies
+
+    assert not store.is_seen(job(1).key)
+
+
+async def test_vagas_lists_a_job_with_an_unusable_reply_and_never_gives_it_up() -> None:
+    store, email = SeenStore(None), FakeNotifier("email")
+    assessor = FakeAssessor({}, default=assessment(80))
+    assessor.unusable = {job(1).key}
+    watcher = make_watcher(FakeSource([[job(1), job(2)]]), [email], store=store, assessor=assessor)
+
+    for _ in range(4):
+        result = await watcher.list_now()
+        assert result is not None and (result.shown, result.scored) == (2, 1)
+
+    assert not store.is_seen(job(1).key)
+
+
 async def test_a_job_already_scored_skips_its_job_page() -> None:
     source = FakeSource([[], [job(1)]])
     watcher = make_watcher(

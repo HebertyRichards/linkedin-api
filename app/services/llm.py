@@ -4,10 +4,10 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from app.config.settings import Settings
-from app.errors import RetryableError
+from app.errors import RetryableError, UnusableReplyError
 from app.utils.circuit_breaker import CircuitBreaker
 from app.utils.mask import redact
 from app.utils.retry import parse_retry_after, retrying
@@ -20,22 +20,54 @@ _ATTEMPTS = 4
 # 8,000 tokens/min limit, i.e. 2-3 jobs a minute). That is waited out; only a longer one is the daily quota.
 _MINUTE_WINDOW_SECONDS = 60.0
 _GEMINI_HOST = "generativelanguage.googleapis.com"  # its OpenAI-compatible endpoint
+# Groq's 400 when the model's own output broke the strict schema or was cut at the token limit. The code is not in
+# its docs, so the two texts seen in production count too.
+_INVALID_JSON_CODE = "json_validate_failed"
+_INVALID_JSON_TEXTS = (
+    "generated json does not match the expected schema",
+    "max completion tokens reached before generating a valid document",
+)
 
 
 class ChatModel(Protocol):
-    """What the assessor and the tailor need from an LLM. Never raises: any failure is None."""
+    """What the assessor and the tailor need from an LLM."""
 
     model: str
 
-    async def complete(self, system: str, user: str, response_format: Mapping[str, object]) -> str | None:
-        """The reply text (JSON under `response_format`), or None when no model could answer."""
+    async def complete[Reply: BaseModel](
+        self, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
+    ) -> Reply | None:
+        """The reply, read as `schema` (the same shape as `response_format`). None when no model could answer now
+        (down, quota used up, refused); UnusableReplyError when one answered, but not with that JSON."""
         ...
+
+
+def _is_invalid_json(response: httpx.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    try:
+        error = response.json()["error"]
+        code, text = error.get("code"), str(error.get("message")).lower()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return code == _INVALID_JSON_CODE or any(known in text for known in _INVALID_JSON_TEXTS)
+
+
+def _message(response: httpx.Response) -> dict[str, object] | None:
+    """The model's message in a 200. None: the provider failed, which can come inside a 200 (OpenRouter sends an
+    `error` with no choices, or in the choice next to a text cut in the middle)."""
+    try:
+        choice = response.json()["choices"][0]
+        message, failed = choice["message"], choice.get("error") or choice.get("finish_reason") == "error"
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+    return message if isinstance(message, dict) and not failed else None
 
 
 class ChatClient:
     """One model behind an OpenAI-compatible chat API (Gemini or Groq), with its own breaker and retries.
 
-    Both limit each model separately, so each model gets its own client. Never raises: any failure is None.
+    Both limit each model separately, so each model gets its own client.
     """
 
     def __init__(
@@ -60,10 +92,41 @@ class ChatClient:
             failure_threshold=3, recovery_timeout=60.0, max_recovery_timeout=3600.0, name=f"llm {model}"
         )
 
-    async def complete(self, system: str, user: str, response_format: Mapping[str, object]) -> str | None:
-        """The reply text (JSON under `response_format`), or None when the model could not answer."""
+    async def complete[Reply: BaseModel](
+        self, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
+    ) -> Reply | None:
+        """See ChatModel. Only the model's own bad reply is unusable, and it never counts in the breaker: the
+        provider is up. Everything else (network, quota, refusal, an error inside a 200) is None."""
         if not self._breaker.allow():
             return None
+        response = await self._answer(system, user, response_format)
+        if response is not None and _is_invalid_json(response):
+            response = await self._answer(system, user, response_format)  # one bad sample: ask once more
+        if response is None:
+            return None
+        if _is_invalid_json(response):
+            self._breaker.record_success()
+            raise self._unusable("invalid JSON (status 400)")  # never the body: it can carry resume text
+        message = _message(response)
+        if message is None:
+            self._breaker.record_failure()
+            logger.warning("LLM %s unavailable: provider error inside a 200", self.model)
+            return None
+        self._breaker.record_success()
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise self._unusable("no text")
+        try:
+            return schema.model_validate_json(content)
+        except ValidationError as e:
+            raise self._unusable(f"{e.error_count()} error(s) in {schema.__name__}") from None
+
+    def _unusable(self, reason: str) -> UnusableReplyError:
+        logger.warning("LLM %s reply unusable: %s", self.model, reason)
+        return UnusableReplyError(reason)
+
+    async def _answer(self, system: str, user: str, response_format: Mapping[str, object]) -> httpx.Response | None:
+        """The provider's answer (a 200, or the 400 of an invalid JSON). None: down, quota used up or refused."""
         try:
             response = await retrying(
                 lambda: self._post(system, user, response_format),
@@ -81,18 +144,12 @@ class ChatClient:
             self._breaker.trip(retry_after)
             logger.warning("LLM %s quota used up (retry after %ss)", self.model, retry_after)
             return None
-        if response.is_error:
+        if response.is_error and not _is_invalid_json(response):
             # 4xx: wrong key, model or request. Configuration, so it would fail for every job.
             self._breaker.record_failure()
             logger.error("LLM %s refused: status %d: %s", self.model, response.status_code, redact(response.text[:300]))
             return None
-        self._breaker.record_success()
-        try:
-            content = response.json()["choices"][0]["message"]["content"]
-        except (ValueError, KeyError, IndexError, TypeError) as e:
-            logger.warning("LLM %s reply unusable: %s", self.model, type(e).__name__)
-            return None
-        return content if isinstance(content, str) else None
+        return response
 
     async def _post(self, system: str, user: str, response_format: Mapping[str, object]) -> httpx.Response:
         body: dict[str, object] = {
@@ -129,13 +186,26 @@ class FallbackChat:
         self._fallback = fallback
         self.model = primary.model
 
-    async def complete(self, system: str, user: str, response_format: Mapping[str, object]) -> str | None:
-        reply = await self._primary.complete(system, user, response_format)
+    async def complete[Reply: BaseModel](
+        self, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
+    ) -> Reply | None:
+        """See ChatModel. Unusable only when both models answered with invalid JSON: with either of them down, a
+        later try may still get a good reply."""
+        primary_answered = False
+        try:
+            reply = await self._primary.complete(system, user, response_format, schema)
+        except UnusableReplyError:
+            reply, primary_answered = None, True
         if reply is not None:
             return reply
-        reply = await self._fallback.complete(system, user, response_format)
+        try:
+            reply = await self._fallback.complete(system, user, response_format, schema)
+        except UnusableReplyError:
+            if primary_answered:
+                raise
+            return None
         if reply is not None:
-            logger.info("LLM %s gave no answer: %s answered instead", self._primary.model, self._fallback.model)
+            logger.info("LLM %s gave no usable answer: %s answered instead", self._primary.model, self._fallback.model)
         return reply
 
 

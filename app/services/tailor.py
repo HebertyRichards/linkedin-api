@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Protocol
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from app.channels.base import Attachment
+from app.errors import UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails
 from app.schemas.resume import Contact, Highlight, Resume, TailoredResume
 from app.services.assessor import job_text, technologies, technology_names
@@ -404,21 +405,16 @@ class ResumeTailor:
         cached = self._cache.get(job.key)
         if cached is not None:
             return cached
-        reply = await self._chat.complete(
-            self._system, f"{self._choices}\n\nJOB:\n{job_text(job, details)}", _RESPONSE_FORMAT
+        choice = await self._ask(
+            job, self._system, f"{self._choices}\n\nJOB:\n{job_text(job, details)}", _RESPONSE_FORMAT, TailorChoice
         )
-        if reply is None:
-            return None
-        try:
-            choice = TailorChoice.model_validate_json(reply)
-        except ValidationError as e:
-            logger.warning("Tailored resume of %s unusable: %d error(s)", job.key, e.error_count())
+        if choice is None:
             return None
         known = self._resume.prompt_text(self._today())
         on_gupy = await self._find_on_gupy(job) if self._find_on_gupy and details.external_apply else None
         form = FORMS.get("gupy" if on_gupy else job.source)
         tailored = self._content(form, build_tailored(self._resume, choice, details.description, known, job.title))
-        scored = await self._score(job, details, _as_resume(self._resume, tailored)) if self._score else None
+        scored = await self._second_score(job, details, tailored)
         standard = base is not None and scored is not None and scored.score < base.score
         if standard:
             logger.info("Tailored resume of %s scored below the base one: the base resume goes", job.key)
@@ -450,6 +446,26 @@ class ResumeTailor:
         self._cache[job.key] = file
         return file
 
+    async def _ask[Reply: BaseModel](
+        self, job: Job, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
+    ) -> Reply | None:
+        """None on any failure: a bad reply here costs the file or its translation, never the job (BR-002)."""
+        try:
+            return await self._chat.complete(system, user, response_format, schema)
+        except UnusableReplyError as e:
+            logger.warning("Resume of %s: unusable reply: %s", job.key, e)
+            return None
+
+    async def _second_score(self, job: Job, details: JobDetails, tailored: TailoredResume) -> Assessment | None:
+        """The score of the tailored resume. None on any failure: the file goes without it."""
+        if self._score is None:
+            return None
+        try:
+            return await self._score(job, details, _as_resume(self._resume, tailored))
+        except UnusableReplyError as e:
+            logger.warning("Second score of %s: unusable reply: %s", job.key, e)
+            return None
+
     def _content(self, form: Form | None, tailored: TailoredResume) -> TailoredResume:
         # A form's site reads the typed fields, not a file, so the job gets their text and no PDF.
         return form.content(self._resume, tailored) if form else tailored
@@ -464,17 +480,14 @@ class ResumeTailor:
         for language in dict.fromkeys((target, _FALLBACK_LANGUAGE)):
             if language == self._resume.idioma:
                 return None
-            reply = await self._chat.complete(
+            parsed = await self._ask(
+                job,
                 _TRANSLATE_PROMPT,
                 f"FROM: {self._resume.idioma}\nTO: {language}\nITEMS:\n{request}\n\nJOB:\n{job_text(job, details)}",
                 _TRANSLATE_FORMAT,
+                TranslationReply,
             )
-            if reply is None:
-                return None
-            try:
-                parsed = TranslationReply.model_validate_json(reply)
-            except ValidationError as e:
-                logger.warning("Translation of %s unusable: %d error(s)", job.key, e.error_count())
+            if parsed is None:
                 return None
             texts = {item.id: item.text for item in parsed.items}
             if len(texts) != len(parsed.items):

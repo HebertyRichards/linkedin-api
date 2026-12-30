@@ -3,6 +3,7 @@ import logging
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
 from app.services.llm import ChatClient, FallbackChat, build_chats
 from tests.helpers import FALLBACK, build_chat, make_settings
@@ -10,6 +11,10 @@ from tests.helpers import FALLBACK, build_chat, make_settings
 SCHEMA: dict[str, object] = {"type": "json_object"}
 LLM = {"llm_api_key": "gsk_test_key", "resume_file": "curriculo.yaml"}
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+
+class Ok(BaseModel):
+    ok: bool
 
 
 def reply(content: str) -> httpx.Response:
@@ -37,9 +42,9 @@ async def test_the_fallback_answers_when_the_primary_quota_is_used_up(caplog: py
     chat, client = pair(httpx.MockTransport(handler))
     caplog.set_level(logging.INFO, logger="app")
     async with client:
-        assert await chat.complete("system", "user", SCHEMA) == '{"ok": true}'
+        assert await chat.complete("system", "user", SCHEMA, Ok) == Ok(ok=True)
         # The primary breaker is open now: the next job goes straight to the fallback.
-        assert await chat.complete("system", "user", SCHEMA) == '{"ok": true}'
+        assert await chat.complete("system", "user", SCHEMA, Ok) == Ok(ok=True)
 
     assert hosts == ["api.groq.com", "openrouter.ai", "openrouter.ai"]
     assert "answered instead" in caplog.text
@@ -54,14 +59,14 @@ async def test_the_fallback_is_not_asked_when_the_primary_answers() -> None:
 
     chat, client = pair(httpx.MockTransport(handler))
     async with client:
-        assert await chat.complete("system", "user", SCHEMA) == '{"ok": true}'
+        assert await chat.complete("system", "user", SCHEMA, Ok) == Ok(ok=True)
     assert hosts == ["api.groq.com"]
 
 
 async def test_both_providers_down_is_no_answer() -> None:
     chat, client = pair(httpx.MockTransport(lambda _: quota_used_up()))
     async with client:
-        assert await chat.complete("system", "user", SCHEMA) is None
+        assert await chat.complete("system", "user", SCHEMA, Ok) is None
 
 
 async def test_reasoning_effort_goes_only_to_groq_gpt_oss_and_gemini() -> None:
@@ -69,14 +74,14 @@ async def test_reasoning_effort_goes_only_to_groq_gpt_oss_and_gemini() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         bodies[request.url.host] = json.loads(request.content)
-        return reply("{}")
+        return reply('{"ok": true}')
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        await build_chat(client, model="openai/gpt-oss-20b").complete("s", "u", SCHEMA)
+        await build_chat(client, model="openai/gpt-oss-20b").complete("s", "u", SCHEMA, Ok)
         gemini = build_chat(client, model="gemini-flash-lite", url=GEMINI_URL)
-        await gemini.complete("s", "u", SCHEMA)
+        await gemini.complete("s", "u", SCHEMA, Ok)
         other = build_chat(client, model="openai/gpt-oss-20b:free", url="https://openrouter.ai/api/v1")
-        await other.complete("s", "u", SCHEMA)
+        await other.complete("s", "u", SCHEMA, Ok)
 
     assert bodies["api.groq.com"]["reasoning_effort"] == "low"
     assert bodies["generativelanguage.googleapis.com"]["reasoning_effort"] == "low"

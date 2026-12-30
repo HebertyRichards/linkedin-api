@@ -5,9 +5,11 @@ from datetime import date
 import httpx
 import pytest
 
+from app.errors import UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
 from app.services.form_text import MAX_SKILLS, gupy_text, solides_text
+from app.services.llm import FallbackChat
 from app.services.messages import job_message
 from app.services.resume_pdf import LABELS, latin1, render_pdf
 from app.services.tailor import (
@@ -171,6 +173,21 @@ async def test_an_unusable_reply_gives_no_file(resume: Resume, contact: Contact)
         result = await ResumeTailor(chat, resume, contact).tailor(job(1), DETAILS)
 
     assert result is None
+
+
+async def test_the_fallback_tailors_when_the_primary_reply_is_unusable(resume: Resume, contact: Contact) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = '{"resumo": 1}' if request.url.host == "api.groq.com" else choice().model_dump_json()
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chat = FallbackChat(
+            build_chat(client, model="openai/gpt-oss-120b"),
+            build_chat(client, model="openai/gpt-oss-20b:free", url="https://openrouter.ai/api/v1"),
+        )
+        result = await ResumeTailor(chat, resume, contact).tailor(job(1), DETAILS)
+
+    assert result is not None
 
 
 async def test_a_pdf_that_fails_to_render_gives_no_file_instead_of_failing_the_cycle(
@@ -409,10 +426,13 @@ async def test_a_tailored_resume_scored_below_the_base_one_goes_as_the_base_resu
         assert result.resume.habilidades[0] == "Kafka" and "ajustado: 55/100 (+0)" in message
 
 
+@pytest.mark.parametrize("error", [None, UnusableReplyError("not JSON")], ids=["down", "unusable"])
 async def test_a_tailored_resume_left_unscored_still_goes_without_the_second_score(
-    resume: Resume, contact: Contact
+    resume: Resume, contact: Contact, error: UnusableReplyError | None
 ) -> None:
     async def down(job: Job, details: JobDetails, scored: Resume) -> Assessment | None:
+        if error is not None:
+            raise error
         return None
 
     def handler(request: httpx.Request) -> httpx.Response:
