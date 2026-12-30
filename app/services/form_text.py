@@ -82,26 +82,44 @@ def gupy_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-def solides_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
-    """Sólides' profile has more fields than Gupy's ranking reads; what the resume does not have is asked for."""
-    tailored = _every_project(resume, tailored)
-    courses = [
-        f"Grau: (preencha)\nCurso: {course.curso}\nInstituição: {course.instituicao}\n"
-        f"Período: {course.periodo} ({course.status})"
-        for course in resume.formacao
-    ]
-    blocks = [
-        f"{label}\nTexto para colar na Sólides. Cada bloco abaixo é um item do seu perfil, que é o mesmo em todas as "
-        "vagas de lá (projetos e freelances entram como Experiência).",
+def _profile_fields(resume: Resume, tailored: TailoredResume) -> list[str]:
+    """The fields the profiles of Sólides and InfoJobs share. What the resume does not have is asked for."""
+    return [
         *_experience(resume, tailored),
         "FORMAÇÃO",
-        *courses,
+        *(
+            f"Grau: (preencha)\nCurso: {course.curso}\nInstituição: {course.instituicao}\n"
+            f"Período: {course.periodo} ({course.status})"
+            for course in resume.formacao
+        ),
         "HABILIDADES (da mais ligada à vaga; preencha o nível de cada uma)",
         ", ".join(tailored.habilidades),
         "IDIOMAS",
         "\n".join(resume.idiomas),
+    ]
+
+
+def solides_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
+    tailored = _every_project(resume, tailored)
+    blocks = [
+        f"{label}\nTexto para colar na Sólides. Cada bloco abaixo é um item do seu perfil, que é o mesmo em todas as "
+        "vagas de lá (projetos e freelances entram como Experiência).",
+        *_profile_fields(resume, tailored),
         "SOBRE MIM",
         tailored.resumo,
+    ]
+    return "\n\n".join(blocks) + "\n"
+
+
+def infojobs_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
+    """The summary comes first: recruiters search by the words in it and in the experience items."""
+    tailored = _every_project(resume, tailored)
+    blocks = [
+        f"{label}\nTexto para preencher o seu currículo no InfoJobs, que é o mesmo em todas as vagas de lá. Cada bloco "
+        "de Experiência é um item (projetos e freelances incluídos).",
+        "RESUMO PROFISSIONAL",
+        tailored.resumo,
+        *_profile_fields(resume, tailored),
     ]
     return "\n\n".join(blocks) + "\n"
 
@@ -114,8 +132,9 @@ class Form:
     text: Callable[[Resume, TailoredResume, str], str]
 
 
-# The sources whose application is typed into fields (BR-009, BR-026). The others take the PDF.
+# The sources whose application is typed into fields (BR-009, BR-026, BR-027). The others take the PDF.
 FORMS: dict[Source, Form] = {
     "gupy": Form("na Gupy", "Gupy", gupy_resume, gupy_text),
     "solides": Form("na Sólides", "Solides", _every_project, solides_text),
+    "infojobs": Form("no InfoJobs", "InfoJobs", _every_project, infojobs_text),
 }

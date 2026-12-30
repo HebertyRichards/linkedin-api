@@ -1,7 +1,7 @@
 # linkedin-api — regras de negócio
 
-Um worker que lê buscas públicas de vagas (LinkedIn, Gupy, Remotar, Himalayas, Workable e Sólides), dá a cada vaga nova uma
-nota contra o currículo de quem usa e avisa por email, WhatsApp ou Telegram as que valem a candidatura, com um
+Um worker que lê buscas públicas de vagas (LinkedIn, Gupy, Remotar, Himalayas, Workable, Sólides e InfoJobs), dá a cada
+vaga nova uma nota contra o currículo de quem usa e avisa por email, WhatsApp ou Telegram as que valem a candidatura, com um
 currículo ajustado à vaga. Ele nunca se candidata. O que fica dentro e fora do projeto está no
 [SCOPE.md](SCOPE.md); as decisões difíceis de desfazer, em [docs/adr/](docs/adr/).
 
@@ -23,7 +23,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   - vaga em que a IA não achou o modelo de trabalho (`unknown`) passa;
   - a vaga encerrada é descartada antes de qualquer chamada à IA. Com a nota já guardada e sem currículo pronto, a página
     é aberta de novo e vale a mesma regra. Na Sólides, que não informa a situação, encerrada é a vaga que o servidor não
-    encontra mais.
+    encontra mais; no InfoJobs, a que a página diz que não está mais disponível.
 - **Why:** o aviso tem que valer a candidatura; marcar a descartada evita gastar a cota da IA com ela de novo. O
   modelo de trabalho por estado deixa aceitar híbrido perto de casa e só remoto longe.
 - **Enforced in:** `MIN_SCORE` em `app/services/tailor.py`; `Watcher._assess` em `app/services/watcher.py`;
@@ -110,7 +110,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   Depois disso, a IA só traduz o que o código montou, e o código confere a tradução (BR-021).
 - **Why:** o currículo nunca pode afirmar algo que a pessoa não fez.
 - **Enforced in:** `build_tailored` em `app/services/tailor.py`; `TailoredResume` em `app/schemas/resume.py`.
-- **Exceptions:** na Gupy e na Sólides, todos os projetos entram (BR-009, BR-026).
+- **Exceptions:** na Gupy, na Sólides e no InfoJobs, todos os projetos entram (BR-009, BR-026, BR-027).
 
 ### BR-008: Resumo ajustado com falha segura
 
@@ -145,6 +145,19 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   `app/services/tailor.py`; `_resume_lines` em `app/services/messages.py`.
 - **Exceptions:** a vaga do LinkedIn que se candidata na Sólides não é reconhecida e sai com o PDF. O perfil é o mesmo em
   todas as vagas de lá: trocar o texto para uma muda o que as outras mostram.
+
+### BR-027: No InfoJobs, o texto dos campos do currículo de lá em vez do PDF
+
+- **Rule:** vaga do InfoJobs leva só `InfoJobs-<empresa>.txt`, com os campos nesta ordem: Resumo profissional (o resumo
+  ajustado), Experiência (com todo projeto, no rótulo do BR-009), Formação, Habilidades (todas, da mais ligada à vaga) e
+  Idiomas. O que o currículo não tem sai como "preencha", nunca inventado. Nível hierárquico, área, pretensão salarial e
+  as perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada contra esse texto.
+- **Why:** lá a adequação à vaga sai dos [campos do formulário](https://supportcenter.infojobs.com.br/hc/pt-br/articles/41245641295249),
+  e o arquivo anexado é só um complemento. O resumo vem primeiro porque os recrutadores buscam por palavras dele e das
+  experiências.
+- **Enforced in:** `FORMS` e `infojobs_text` em `app/services/form_text.py`; `ResumeTailor.tailor` em
+  `app/services/tailor.py`; `_resume_lines` em `app/services/messages.py`.
+- **Exceptions:** o currículo é o mesmo em todas as vagas de lá: trocar o texto para uma muda o que as próximas mostram.
 
 ### BR-022: Vaga do LinkedIn que se candidata na Gupy
 
@@ -204,8 +217,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-025: Quem usa escolhe as fontes
 
 - **Rule:** cada fonte tem uma variável `SOURCE_<NOME>` (`SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`,
-  `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`, `SOURCE_SOLIDES`). Sem a variável, a fonte fica ligada. Com `false`, ela não
-  recebe requisição nenhuma: nem no ciclo, nem no resumo, nem no `/vagas`, e não gera aviso de fonte caída. Com a Gupy desligada, a
+  `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`, `SOURCE_SOLIDES`, `SOURCE_INFOJOBS`). Sem a variável, a fonte fica ligada. Com
+  `false`, ela não recebe requisição nenhuma: nem no ciclo, nem no resumo, nem no `/vagas`, e não gera aviso de fonte caída. Com a Gupy desligada, a
   consulta do BR-022 também não é feita, e a vaga do LinkedIn sai com o PDF. Pelo menos uma fonte precisa ficar ligada,
   senão o boot para. Valor vazio ou que não é verdadeiro nem falso também para o boot, com o nome da variável.
 - **Why:** nem toda fonte serve a todo currículo, e cada uma gasta notas da IA. Ligada por padrão, uma instalação que
@@ -217,14 +230,15 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### BR-012: O local da busca
 
-- **Rule:** `JOB_LOCATION` vai em inglês, como o LinkedIn escreve (`Brazil`, `São Paulo`). Na Gupy e na Sólides, fica a vaga cuja
+- **Rule:** `JOB_LOCATION` vai em inglês, como o LinkedIn escreve (`Brazil`, `São Paulo`). Na Gupy, na Sólides e no InfoJobs, fica a vaga cuja
   cidade, estado ou país (Brasil quando o estado vem preenchido) é a primeira parte do `JOB_LOCATION`, sem acento nem
-  maiúscula; vaga sem local nenhum passa. Remotar, Himalayas e Workable ficam só com o Brasil.
+  maiúscula; vaga sem local nenhum, ou de "Todo Brasil" no InfoJobs, passa. Remotar, Himalayas e Workable ficam só com o Brasil.
 - **Why:** o LinkedIn ignora `Brasil` e volta vagas dos EUA; a Gupy também tem vagas fora do Brasil (Lisboa, Coimbra)
   e não informa o país: vaga do Brasil vem com o estado, a de fora com a cidade e o estado vazio. A busca da Sólides
-  volta vazia, sem erro, para `Brazil` e `São Paulo`, então ela é feita sem local e o filtro é do worker.
-- **Enforced in:** `in_place` em `app/utils/place.py`, usado em `app/sources/gupy_portal.py` e
-  `app/sources/solides.py`; `country=BR` em `app/sources/himalayas.py`;
+  volta vazia, sem erro, para `Brazil` e `São Paulo`, então ela é feita sem local e o filtro é do worker. No InfoJobs também,
+  para não usar os filtros do site (ADR 0017).
+- **Enforced in:** `in_place` em `app/utils/place.py`, usado em `app/sources/gupy_portal.py`,
+  `app/sources/solides.py` e `app/sources/infojobs.py`; `country=BR` em `app/sources/himalayas.py`;
   `COUNTRY` em `app/sources/workable.py`.
 - **Exceptions:** um país que não é o Brasil só bate, na Gupy e na Sólides, pela cidade (`Lisbon` sim, `Portugal` não); vaga remota
   sem local, mas só para quem mora fora, passa (o país só aparece no texto, e a nota lê o texto).
