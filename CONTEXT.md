@@ -72,7 +72,11 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-005: Limites da nota
 
 - **Rule:** a IA dá a nota com estas regras, e o código aplica as que o modelo não seguiu sozinho:
-  - vaga que não cita nenhuma tecnologia do currículo vai no máximo a 30 (código);
+  - vaga sem prova de que o currículo serve vai no máximo a 30 (código). Prova é a vaga citar pelo nome uma habilidade
+    ou tecnologia do currículo, ou a IA copiar um trecho da vaga e o trecho do currículo que o atende, e os dois
+    existirem ali. Os idiomas e os níveis buscados do currículo não provam nada;
+  - esse limite de 30 vale só para a nota base: ela decide o envio, e o currículo ajustado é o mesmo currículo;
+  - currículo sem nenhuma habilidade ou tecnologia não deixa o worker subir;
   - inglês obrigatório acima do nível do currículo limita a 50 (código): a vaga que bate em todo o resto ainda
     sai, e qualquer outra lacuna a derruba;
   - vaga sênior, lead, staff ou especialista vai no máximo a 40; uma faixa com um nível buscado ("pleno a sênior",
@@ -82,9 +86,10 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   - versão não é falta: "Java 17" vira "Java" antes de ir para a IA ("Java 5 anos" e "S3" ficam);
   - "ou" é alternativa e "e" é soma; tecnologia parecida e item desejável baixam bem menos que um requisito.
 - **Why:** sem essas regras a IA dava 100 a uma vaga de vendas de uma frase, contava versão como falta, aplicava o
-  limite de sênior só às vezes e deixava passar vaga com inglês fluente para um currículo A2.
-- **Enforced in:** `NO_EVIDENCE_MAX_SCORE`, `ENGLISH_MAX_SCORE`, `without_versions` e o prompt em
-  `app/services/assessor.py`.
+  limite de sênior só às vezes e deixava passar vaga com inglês fluente para um currículo A2. Só a palavra igual não
+  basta como prova: "Fará conciliações bancárias" é "Conciliação bancária" escrita de outro jeito, e a vaga boa sumia.
+- **Enforced in:** `NO_EVIDENCE_MAX_SCORE`, `ENGLISH_MAX_SCORE`, `JobAssessor._has_evidence`, `without_versions` e o
+  prompt em `app/services/assessor.py`; `load_profile` em `app/services/profile.py`.
 - **Exceptions:** none
 
 ### BR-006: Duas notas na mensagem

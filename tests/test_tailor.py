@@ -10,7 +10,7 @@ import pytest
 from app.errors import UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
-from app.services.assessor import technology_names
+from app.services.assessor import JobAssessor, technology_names
 from app.services.form_text import MAX_SKILLS, gupy_text, infojobs_text, solides_text
 from app.services.llm import FallbackChat
 from app.services.messages import job_message
@@ -510,6 +510,34 @@ async def test_a_job_whose_tailoring_failed_goes_with_the_standard_resume_and_sa
     for text in (message.html, message.text, "".join(message.telegram_blocks)):
         assert f"{kind} em anexo: {filename}" in text and FAILED.format(held) in text
         assert "nota menor" not in text and "ajustado:" not in text
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["tailored", "tailoring-failed"])
+async def test_a_job_that_fits_in_other_words_is_tailored_and_its_second_score_needs_no_evidence(
+    resume: Resume, contact: Contact, fails: bool
+) -> None:
+    verdict = {"score": 80, "workplace": "remote", "reasons": "Atende.", "gaps": []}
+    proof = [{"job": "vendas por dia", "resume": "vendas diárias"}]
+    scores = [said(json.dumps(verdict | {"evidence": proof})), said(json.dumps(verdict | {"evidence": []}))]
+    tailoring = httpx.Response(503) if fails else said(choice(habilidades=["Kafka"]).model_dump_json())
+    details = DETAILS.model_copy(update={"description": "Acompanhar vendas por dia."})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(lambda _: scores.pop(0))) as scoring,
+        httpx.AsyncClient(transport=httpx.MockTransport(lambda _: tailoring)) as tailoring_client,
+    ):
+        assessor = JobAssessor(build_chat(scoring, model="m", retry_base_delay=0), resume, today=lambda: TODAY)
+        chat = build_chat(tailoring_client, model="m", retry_base_delay=0)
+        base = await assessor.assess(job(1), details)
+        tailor = ResumeTailor(chat, resume, contact, today=lambda: TODAY, score=assessor.score_resume)
+        file = await tailor.tailor(job(1), details, base)
+
+    assert base is not None and base.score == 80
+    assert file is not None and (file.standard, file.tailor_failed) == (fails, fails)
+    text = job_message([job(1)], {job(1).key: base}, {job(1).key: file}).text
+    assert "nota menor" not in text
+    assert (FAILED.format("currículo") in text) is fails
+    assert ("ajustado: 80/100 (+0)" in text) is not fails
 
 
 async def test_a_failed_tailoring_still_gives_the_gupy_text_to_a_linkedin_job_that_applies_there(
