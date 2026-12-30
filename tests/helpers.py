@@ -181,8 +181,12 @@ class FakeAssessor:
         self._scores = scores
         self._cache = cache or {}
         self._default = default
+        self.down = False  # True: every model is known to be down (public: a test may change it)
         self.unusable: set[str] = set()  # job keys whose reply is not the JSON asked (public: a test may change it)
         self.calls: list[str] = []
+
+    def available(self) -> bool:
+        return not self.down
 
     def cached(self, job: Job) -> Assessment | None:
         return self._cache.get(job.key)

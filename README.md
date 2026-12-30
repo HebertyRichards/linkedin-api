@@ -43,6 +43,7 @@ no boot (antes do primeiro ciclo) e a cada 6 horas: resumo
   para cada busca, em todas as fontes: vagas dos últimos 7 dias (LinkedIn: f_TPR=r604800, até 3 páginas)
   dá nota às vagas ainda não vistas, de 10 em 10, até uma rodada ter alguma com 50 ou mais (no máximo
   5 rodadas, 50 notas); manda as 50+ daquela rodada numa mensagem; nenhuma em 5 rodadas: nenhuma mensagem
+  fonte que não respondeu ou ficou com vaga sem nota: só ela é lida de novo, sem esperar as 6 horas nem repetir as outras
   /resumo no Telegram roda esse mesmo resumo na hora, sem mexer no relógio de 6 horas
   /vagas no Telegram lista 20 vagas de qualquer data, com qualquer nota; só marca como vista a encerrada
 

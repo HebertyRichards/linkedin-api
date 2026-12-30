@@ -1,4 +1,6 @@
 import json
+import logging
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import date
 
@@ -8,6 +10,7 @@ import pytest
 from app.errors import UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
+from app.services.assessor import technology_names
 from app.services.form_text import MAX_SKILLS, gupy_text, infojobs_text, solides_text
 from app.services.llm import FallbackChat
 from app.services.messages import job_message
@@ -17,8 +20,10 @@ from app.services.tailor import (
     TailorChoice,
     _choices_text,
     _filename,
+    asked_names,
     build_tailored,
     safe_summary,
+    unfaithful,
 )
 from tests.helpers import DETAILS, RESUME_YAML, assessment, build_chat, job
 
@@ -469,3 +474,122 @@ async def test_a_tailored_resume_left_unscored_still_goes_without_the_second_sco
 
     assert result is not None and result.assessment is None
     assert "ajustado:" not in job_message([job(1)], tailored={job(1).key: result}).text
+
+
+def _refused(original: str, translation: str, asked: Collection[str] = ()) -> str | None:
+    names = technology_names({"Docker", "MySQL", "Kafka"})
+    return unfaithful({"id": original}, {"id": translation}, LABELS["en"], names, asked)
+
+
+@pytest.mark.parametrize(
+    ("original", "translation"),
+    [
+        ("Desenvolvedor Full Stack", "Full-Stack developer"),
+        ("Painel em tempo real", "Real-Time dashboard"),
+        ("Projetos com IA", "Projects with AI"),
+        ("Projetos com IA", "AI-powered projects"),
+        ("Projetos com IA", "Projekte mit KI"),
+        ("Suporte de TI", "IT support"),
+        ("Enfermeira de UTI", "ICU nurse"),
+        ("Bancos, por exemplo MySQL", "Databases, e.g. MySQL"),
+        ("Integração com API externa", "Integration with external APIs"),
+        ("Cursando o 5º período", "Currently in the 5th semester"),
+        ("Reduzi 1,5 hora por dia", "Cut 1.5 hours a day"),
+        ("Treinamento de RCP e uso de EPI", "CPR training and use of PPE"),
+        ("Laudos de RM", "MRI reports"),
+        ("Contabilidade de ONGs", "Accounting for NGOs"),
+        ("Estudos sobre o PIB", "Studies on GDP"),
+        ("Petições ao STF e ao INSS", "Petitions to the STF and the INSS"),
+        ("Gestão de RH", "HR management"),
+        ("Eu cuidava de TI", "I took care of IT"),
+        ("Experiência com atendimento", "Erfahrung im Kundendienst"),  # German: every noun has a capital
+    ],
+)
+def test_a_correct_translation_is_not_refused(original: str, translation: str) -> None:
+    """Issue #14: each one cost the whole translation, and the job got the resume in Portuguese."""
+    assert _refused(original, translation) is None
+
+
+@pytest.mark.parametrize(
+    ("original", "translation", "reason"),
+    [
+        ("Uso Docker", "I use Docker and AWS", "technical term 'AWS'"),
+        ("Uso Docker", "I use Docker and Node.js", "technical term 'Node.js'"),
+        ("Uso Docker", "I use Docker and GPT-4", "technical term 'GPT'"),
+        ("Uso Docker", "I use Docker and Kafka", "technology 'kafka'"),  # the resume has it, this item does not
+        ("Suporte ao cliente", "IT support for the client", "technical term 'IT'"),
+        ("Regras de lawtech", "Rules on AWS", "technical term 'AWS'"),  # not the plural of an "aw"
+        ("Eu ia à loja", "I used AI at the store", "technical term 'AI'"),  # "ia" is a verb here
+        ("Rotinas de RH", "HR routines in SAP", "technical term 'HR'"),  # two acronyms in place of one
+        ("Inglês B1", "English B2", "technical term 'B2'"),
+        ("Cursando o 5º período", "In the 6th semester", "numbers"),
+        ("Reduzi 15 horas", "Cut 1.5 hours", "numbers"),
+        ("Atendi 10 clientes", "Served many clients", "numbers"),
+        ("Desenvolvedor", "Senior developer", "seniority 'senior'"),
+        ("Atendimento", "  ", "length"),
+        ("Atendimento", "Service " * 20, "length"),
+        ("Atendimento", "Obsługa", "latin-1"),
+    ],
+)
+def test_a_translation_that_changes_a_fact_is_refused_and_says_which_term(
+    original: str, translation: str, reason: str
+) -> None:
+    assert _refused(original, translation) == reason
+
+
+@pytest.mark.parametrize(
+    ("gap", "job_text", "original", "translation", "name"),
+    [
+        ("Experiência com Tasy", "Records in Tasy.", "Registro em prontuário", "Charting in Tasy", "Tasy"),
+        ("Domínio de Revit", "Draws in Revit.", "Projetos de casas", "House projects in Revit", "Revit"),
+        ("Excel avançado", "Advanced Excel.", "Fechamento do caixa", "Cash closing in Excel", "Excel"),
+        ("Kubernetes", "Kubernetes in production.", "Uso Docker", "Docker and Kubernetes-based apps", "Kubernetes"),
+        ("Licença RN", "RN license required.", "Registro no COREN", "RN license", "RN"),
+        ("Registro CPA", "CPA required.", "CRC ativo", "Active CPA", "CPA"),
+        ("Java", "Java and SQL.", "Uso JavaScript", "I use JavaScript and Java", "Java"),
+    ],
+    ids=["nurse", "architect", "cashier", "developer", "nurse-license", "accountant-license", "part-of-a-name"],
+)
+def test_a_name_the_job_asks_and_the_resume_lacks_is_refused_in_any_profession(
+    gap: str, job_text: str, original: str, translation: str, name: str
+) -> None:
+    asked = asked_names([gap], job_text)
+    assert name in (_refused(original, translation, asked) or "")
+    assert _refused(f"{original} com {name.lower()}", translation, asked) is None  # the candidate has it
+
+
+def test_an_ordinary_word_of_a_gap_does_not_refuse_a_translation() -> None:
+    asked = asked_names(["Data warehouse", "Experiência com vendas"], "You will model our data and lead sales.")
+    assert _refused("Engenheira de dados", "Data Engineer", asked) is None
+    assert _refused("Experiência com loja", "Store experience", asked) is None
+
+
+def test_a_translation_with_other_ids_or_labels_is_refused() -> None:
+    assert unfaithful({"a": "Uso"}, {"b": "Use"}, LABELS["en"], None) == "ids"
+    assert unfaithful({"a": "Uso"}, {"a": "Use"}, {}, None) == "labels"
+
+
+@pytest.mark.parametrize("invented", [False, True], ids=["faithful", "invented"])
+async def test_a_job_in_another_language_gets_the_translation_only_when_it_is_faithful(
+    resume: Resume, contact: Contact, caplog: pytest.LogCaptureFixture, invented: bool
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["messages"][1]["content"]
+        content = choice().model_dump_json()
+        if prompt.startswith("FROM: pt"):
+            items = json.loads(prompt.split("ITEMS:\n")[1].split("\n\nJOB:")[0])
+            for item in items:
+                if item["id"] == "titulo":
+                    item["text"] = "Data Engineer (Kubernetes)" if invented else "Data Engineer"
+            content = json.dumps({"items": items, "labels": LABELS["en"]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    caplog.set_level(logging.INFO, logger="app")
+    base = assessment(80).model_copy(update={"language": "en", "gaps": ("Experiência com Kubernetes",)})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chat = build_chat(client, model="openai/gpt-oss-120b", retry_base_delay=0)
+        file = await ResumeTailor(chat, resume, contact, today=lambda: TODAY).tailor(job(1), DETAILS, base)
+
+    assert file is not None
+    assert (file.translated_to, file.untranslated) == ((None, True) if invented else ("en", False))
+    assert ("dropped: asked by the job 'Kubernetes'" in caplog.text) is invented

@@ -44,14 +44,17 @@ class CircuitBreaker:
         self._failures = 0
         self._opened_at = 0.0
 
-    @property
-    def state(self) -> CircuitState:
-        return self._state
+    def available(self) -> bool:
+        """Whether `allow` would let a call through now, for a caller about to do costly work (open a job page)
+        that only pays off if the call goes out. It only asks: closed and half_open answer True, open answers
+        True once the cooldown passed, and the state never changes. Who makes the call still goes through `allow`.
+        """
+        return self._state is not CircuitState.open or (time.monotonic() - self._opened_at) >= self._timeout
 
     def allow(self) -> bool:
         """Decides whether a call may proceed. Call once per attempt to use the dependency."""
         if self._state is CircuitState.open:
-            if (time.monotonic() - self._opened_at) >= self._timeout:
+            if self.available():
                 self._state = CircuitState.half_open
                 logger.info("Circuit '%s' -> half_open (probing)", self._name)
                 return True

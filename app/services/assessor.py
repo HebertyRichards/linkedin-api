@@ -140,6 +140,9 @@ class JobAssessor:
         self._names = technology_names(self._technologies)
         self._cache: dict[str, Assessment] = {}
 
+    def available(self) -> bool:
+        return self._chat.available()
+
     def cached(self, job: Job) -> Assessment | None:
         return self._cache.get(job.key)
 
@@ -173,6 +176,10 @@ class JobAssessor:
 
 
 class Assessor(Protocol):
+    def available(self) -> bool:
+        """False while every model is known to be down: no job page is worth opening for a score."""
+        ...
+
     def cached(self, job: Job) -> Assessment | None:
         """The score already given to this job, so a retry needs no job page and no quota."""
         ...
