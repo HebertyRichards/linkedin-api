@@ -57,6 +57,11 @@ class SearchProfile(_Model):
     niveis: list[str]
     modelos_trabalho: list[str]
 
+    @property
+    def wants_onsite(self) -> bool:
+        # Only for the warning at boot: WORKPLACE_* alone decides what goes out (BR-001). "Semipresencial" is hybrid.
+        return any(item.strip().lower().startswith("presencial") for item in self.modelos_trabalho)
+
 
 class Resume(_Model):
     """The resume without contact data: the only part an LLM ever sees."""

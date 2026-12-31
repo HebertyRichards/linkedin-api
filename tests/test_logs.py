@@ -14,7 +14,9 @@ from pydantic import BaseModel
 from app.config.logging_config import setup_logging
 from app.config.settings import Settings
 from app.errors import ChannelUnavailableError, CircuitOpenError, SourceBlockedError, SourceUnavailableError
+from app.main import log_start
 from app.schemas.job import Job, JobDetails, PendingCause
+from app.schemas.resume import parse_resume
 from app.services.dispatcher import Dispatcher
 from app.services.llm import FallbackChat
 from app.services.messages import job_message
@@ -25,6 +27,7 @@ from app.state.daily_stats import DailyStats, FailureCounter
 from app.state.seen_store import SeenStore
 from tests.helpers import (
     DETAILS,
+    RESUME_YAML,
     Clock,
     FakeAssessor,
     FakeNotifier,
@@ -33,6 +36,7 @@ from tests.helpers import (
     build_chat,
     card,
     job,
+    make_settings,
     make_watcher,
 )
 
@@ -84,6 +88,7 @@ def test_the_service_name_does_not_depend_on_the_host(
     required = {
         "JOB_KEYWORDS": "python",
         "JOB_LOCATION": "Brazil",
+        "WORKPLACE_ONSITE_IN": "",
         "RESEND_API_KEY": "re_test_key",
         "EMAIL_TO": "me@example.com",
     }
@@ -92,6 +97,34 @@ def test_the_service_name_does_not_depend_on_the_host(
         monkeypatch.setenv(name, value)
 
     assert Settings().service_name == expected
+
+
+# --- the workplaces ---
+
+
+@pytest.mark.parametrize(
+    ("onsite_in", "wanted", "warned"),
+    [
+        pytest.param("", "Presencial", True, id="contradiction"),
+        pytest.param("", " presencial (SP)", True, id="free-text"),
+        pytest.param("SP", "Presencial", False, id="accepted"),
+        pytest.param("", "Remoto", False, id="not-wanted"),
+        pytest.param("", "Semipresencial", False, id="hybrid"),
+    ],
+)
+def test_the_boot_says_the_workplaces_and_warns_when_the_resume_wants_on_site_jobs(
+    caplog: pytest.LogCaptureFixture, onsite_in: str, wanted: str, warned: bool
+) -> None:
+    caplog.set_level(logging.INFO, logger="app")
+    resume = parse_resume(RESUME_YAML.replace("modelos_trabalho: [Remoto]", f'modelos_trabalho: ["{wanted}"]'))
+
+    log_start(make_settings(workplace_onsite_in=onsite_in), [], resume)
+
+    [start] = lines(caplog, "Watching")
+    assert f"workplaces: remote: yes, hybrid: BR, on-site: {onsite_in or 'never'};" in start
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == warned
+    assert all("WORKPLACE_ONSITE_IN" in warning for warning in warnings)
 
 
 # --- the state file ---

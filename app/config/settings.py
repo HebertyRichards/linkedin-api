@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     poll_interval_seconds: int = Field(default=1800, ge=60)
     state_file: str = Field(default="")
     # BR-001: which workplaces go out. States by code (SP,RJ); BR is anywhere in Brazil; empty is never.
+    # WORKPLACE_ONSITE_IN must be set, even if empty: on-site is the rule in some professions and unwanted in others.
     workplace_remote: bool = Field(default=True)
     workplace_hybrid_in: str = Field(default=ANYWHERE)
     workplace_onsite_in: str = Field(default="")
@@ -191,6 +192,11 @@ class Settings(BaseSettings):
                 "TELEGRAM_CHAT_ID": self.telegram_chat_id,
             },
         }
+        if "workplace_onsite_in" not in self.model_fields_set:
+            raise ValueError(
+                "WORKPLACE_ONSITE_IN is missing: set the states where an on-site job is wanted (SP or SP,RJ), "
+                "BR for anywhere in Brazil, or leave it empty (WORKPLACE_ONSITE_IN=) for never"
+            )
         if not (self.workplace_remote or self.workplace_hybrid_in or self.workplace_onsite_in):
             raise ValueError("no workplace is wanted: set WORKPLACE_REMOTE, WORKPLACE_HYBRID_IN or WORKPLACE_ONSITE_IN")
         if not self.sources:

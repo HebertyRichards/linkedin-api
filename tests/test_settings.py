@@ -3,7 +3,7 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
-from app.config.settings import get_settings
+from app.config.settings import Settings, get_settings
 from app.schemas.job import Source
 from tests.helpers import FALLBACK, TELEGRAM, TELEGRAM_TOKEN, WHATSAPP, make_settings
 
@@ -98,6 +98,14 @@ def test_workplace_states_are_codes_and_something_is_wanted() -> None:
         make_settings(workplace_hybrid_in="Sao Paulo")
     with pytest.raises(ValidationError, match="no workplace is wanted"):
         make_settings(workplace_remote=False, workplace_hybrid_in="", workplace_onsite_in="")
+
+
+def test_the_on_site_choice_is_made_by_the_person_never_assumed() -> None:
+    values = make_settings().model_dump()
+    assert Settings.model_validate(values).workplaces.onsite_in == frozenset()  # empty is a choice: never
+    del values["workplace_onsite_in"]
+    with pytest.raises(ValidationError, match="WORKPLACE_ONSITE_IN is missing"):
+        Settings.model_validate(values)
 
 
 def test_every_source_is_on_until_its_own_variable_says_false() -> None:

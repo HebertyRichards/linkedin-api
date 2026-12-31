@@ -66,6 +66,10 @@ class WorkplaceFilter:
     hybrid_in: frozenset[str] = frozenset({ANYWHERE})
     onsite_in: frozenset[str] = frozenset()
 
+    def __str__(self) -> str:
+        hybrid, onsite = ("+".join(sorted(states)) or "never" for states in (self.hybrid_in, self.onsite_in))
+        return f"remote: {'yes' if self.remote else 'never'}, hybrid: {hybrid}, on-site: {onsite}"
+
     def accepts(self, workplace: Workplace, location: str) -> bool:
         # BR-001: "unknown" goes out; a hybrid or on-site job whose state cannot be read does not (fail closed).
         if workplace == "unknown":
