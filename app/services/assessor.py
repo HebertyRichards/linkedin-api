@@ -1,11 +1,13 @@
+import json
 import logging
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, date, datetime
 from typing import Protocol
 
+from app.errors import UnusableReplyError
 from app.schemas.job import SOURCE_LABELS, Assessment, Job, JobDetails, PendingCause
-from app.schemas.resume import Resume, SearchProfile
+from app.schemas.resume import Resume, SearchProfile, SkillKind, SkillKinds
 from app.services.llm import ChatModel
 from app.utils.place import plain
 
@@ -96,20 +98,76 @@ _RESPONSE_FORMAT = {
     },
 }
 
+# NR 10 and PHP 8 are written alike, so no rule on the text tells a name from a version: the model says what each skill
+# is. Asked about the number itself, gpt-oss-20b missed every technology written without one (MySQL, Excel).
+_KINDS_PROMPT = """You sort the skills of a resume by what each one is:
+- "software": a computer product that comes out in versions, such as a program, a programming language, a framework, a
+  database or an operating system (Java).
+- "standard": a norm, a law, a training, a certification or a professional licence (NR 10).
+- "other": anything else, such as an activity, a place of work, a method or a personal quality.
+Rules:
+- Answer for every skill of the list, once each, with its name copied exactly as given.
+- "title" is the candidate's profession: use it when a name has more than one meaning."""
+
+_KINDS_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "skill_kinds",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "skills": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "kind": {"type": "string", "enum": [kind.value for kind in SkillKind]},
+                        },
+                        "required": ["name", "kind"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["skills"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 
 def _today() -> date:
     return datetime.now(UTC).date()
 
 
-def technologies(resume: Resume) -> set[str]:
-    """Every technology the resume names, without its version ("Java 11" -> "Java")."""
-    names = {
+def skill_names(resume: Resume) -> set[str]:
+    """Every skill and technology the resume names, as written."""
+    return {
         *(skill for group in resume.habilidades.values() for skill in group),
         *resume.habilidades_sob_demanda,
         *(tech for job in resume.experiencias for tech in job.tecnologias),
         *(tech for project in resume.projetos for tech in project.tecnologias),
     }
+
+
+def _bases(names: Iterable[str]) -> set[str]:
     return {base for name in names if (base := re.sub(_VERSION + "$", "", name).strip())}
+
+
+def technologies(resume: Resume) -> set[str]:
+    """Every technology the resume names, without its version ("Java 11" -> "Java")."""
+    return _bases(skill_names(resume))
+
+
+async def versioned_skills(chat: ChatModel, title: str, names: Collection[str]) -> set[str] | None:
+    """Those of `names` whose number is a version: the software. See ChatModel for None and what it raises."""
+    question = json.dumps({"title": title, "skills": sorted(names)}, ensure_ascii=False)
+    answer = await chat.complete(_KINDS_PROMPT, question, _KINDS_FORMAT, SkillKinds)
+    if answer is None:
+        return None
+    software = {skill.name.strip().casefold() for skill in answer.skills if skill.kind is SkillKind.software}
+    return {name for name in names if name.strip().casefold() in software}
 
 
 def technology_names(names: Iterable[str]) -> re.Pattern[str] | None:
@@ -119,7 +177,7 @@ def technology_names(names: Iterable[str]) -> re.Pattern[str] | None:
 
 
 def without_versions(text: str, names: Iterable[str]) -> str:
-    """Drops the version after a technology the resume has: "Java 17" -> "Java". The model counts a version
+    """Drops the version after any of `names`: "Java 17" -> "Java". The model counts a version
     gap as a missing skill (a job asking Java 17, PHP 8 and MySQL 8 scored 20 against a Java 11 resume),
     and someone who knows Java 11 adapts to 17. A prompt rule alone did not stop it, so the model never sees
     the version."""
@@ -134,6 +192,11 @@ def _words(text: str) -> str:
     and " c " is not in " c# ". A text without words gives two spaces, which are in no other one."""
     # The range keeps the accents a text writes apart from the letter, for `plain` to drop.
     return f" {' '.join(plain(re.sub(r'[^\w+#\u0300-\u036f]+', ' ', text)).split())} "
+
+
+def _spaced(text: str) -> str:
+    """ "NR-10" -> "NR 10": the same name in both spellings."""
+    return re.sub(r"(?<=\w)-(?=\d)", " ", text)
 
 
 def job_text(job: Job, details: JobDetails) -> str:
@@ -157,11 +220,10 @@ class JobAssessor:
         self._chat = chat
         self._resume = resume
         self._today = today
-        self._technologies = technologies(resume)
-        self._names = technology_names(self._technologies)
+        self._versioned: set[str] | None = None  # names whose number is dropped; None until the model says which
+        self._names: re.Pattern[str] | None = None
         no_levels = SearchProfile(niveis=[], modelos_trabalho=[])
-        provable = resume.model_copy(update={"idiomas": [], "perfil_busca": no_levels}).prompt_text(today())
-        self._provable = _words(without_versions(provable, self._technologies))
+        self._provable = resume.model_copy(update={"idiomas": [], "perfil_busca": no_levels}).prompt_text(today())
         self._cache: dict[str, Assessment] = {}
 
     def available(self) -> bool:
@@ -188,18 +250,38 @@ class JobAssessor:
         self._cache[job.key] = assessment
         return assessment
 
+    async def _known_versions(self) -> set[str] | None:
+        """BR-005: asked once per run. None: no usable answer, so the job waits instead of being scored on a guess."""
+        if self._versioned is None:
+            names = skill_names(self._resume)
+            try:
+                versioned = await versioned_skills(self._chat, self._resume.titulo, names)
+            except UnusableReplyError:  # not this job's fault: it must not count against it (BR-002)
+                return None
+            if versioned is None:
+                return None
+            # Never the names: the resume is personal data.
+            logger.info("Version numbers ignored in %d of %d resume skill(s)", len(versioned), len(names))
+            self._versioned = _bases(versioned)
+            self._names = technology_names(map(_spaced, self._versioned | (names - versioned)))
+            self._provable = _words(without_versions(self._provable, self._versioned))
+        return self._versioned
+
     def _has_evidence(self, job: Job, details: JobDetails, assessment: Assessment) -> bool:
         """BR-005: the job names a skill of the resume, or the model copied a real excerpt of each that match."""
         text = f"{job.title}\n{details.description}"
-        if self._names is not None and self._names.search(text):
+        if self._names is not None and self._names.search(_spaced(text)):
             return True
-        asked = _words(without_versions(text, self._technologies))  # as the model read it, so its copies match
+        asked = _words(without_versions(text, self._versioned or ()))  # as the model read it, so its copies match
         return any(_words(pair.job) in asked and _words(pair.resume) in self._provable for pair in assessment.evidence)
 
     async def score_resume(self, job: Job, details: JobDetails, resume: Resume) -> Assessment | None:
         """The score against `resume`, uncached: the tailored resume gets its own, next to the base one's."""
+        versioned = await self._known_versions()
+        if versioned is None:
+            return None
         text = resume.prompt_text(self._today())
-        prompt = without_versions(f"RESUME:\n{text}\n\nJOB:\n{job_text(job, details)}", self._technologies)
+        prompt = without_versions(f"RESUME:\n{text}\n\nJOB:\n{job_text(job, details)}", versioned)
         assessment = await self._chat.complete(_SYSTEM_PROMPT, prompt, _RESPONSE_FORMAT, Assessment)
         if assessment is None:
             return None

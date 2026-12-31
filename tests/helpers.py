@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+import json
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -42,6 +43,23 @@ def build_chat(
     return ChatClient(
         client, url=url, api_key=SecretStr("gsk_test_key"), model=model, retry_base_delay=retry_base_delay
     )
+
+
+def knowing_versions(
+    handler: Callable[[httpx.Request], httpx.Response], versioned: Collection[str] | None = None
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Answers what each skill of the resume is, with `versioned` as software (None: every one); `handler` gets the
+    rest."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["response_format"]["json_schema"]["name"] != "skill_kinds":
+            return handler(request)
+        names = json.loads(body["messages"][1]["content"])["skills"] if versioned is None else versioned
+        content = json.dumps({"skills": [{"name": name, "kind": "software"} for name in names]})
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": content}}]})
+
+    return answer
 
 
 def make_settings(**overrides: object) -> Settings:

@@ -1,6 +1,6 @@
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import date
 from pathlib import Path
 
@@ -10,9 +10,9 @@ import pytest
 from app.errors import UnusableReplyError
 from app.schemas.job import JobDetails
 from app.schemas.resume import Resume, load_resume, parse_contact, parse_resume
-from app.services.assessor import JobAssessor, technologies, without_versions
+from app.services.assessor import JobAssessor, technologies, versioned_skills, without_versions
 from app.services.llm import FallbackChat
-from tests.helpers import DETAILS, RESUME_YAML, build_chat, job
+from tests.helpers import DETAILS, RESUME_YAML, build_chat, job, knowing_versions
 
 Handler = Callable[[httpx.Request], httpx.Response]
 LLM = {"llm_api_key": "gsk_test_key", "resume_file": "curriculo.yaml"}
@@ -38,8 +38,10 @@ def resume(tmp_path: Path) -> Resume:
     return load_resume(path)
 
 
-def assessor_for(handler: Handler, resume: Resume) -> tuple[JobAssessor, httpx.AsyncClient]:
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+def assessor_for(
+    handler: Handler, resume: Resume, versioned: Collection[str] | None = None
+) -> tuple[JobAssessor, httpx.AsyncClient]:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(knowing_versions(handler, versioned)))
     chat = build_chat(client, model="openai/gpt-oss-20b", retry_base_delay=0)
     assessor = JobAssessor(chat, resume, today=lambda: date(2026, 11, 12))
     return assessor, client
@@ -188,7 +190,8 @@ async def test_the_fallback_also_covers_an_unusable_reply(
 ) -> None:
     answers = {"good": reply(GOOD), "bad": bad, "down": httpx.Response(429, headers={"retry-after": "3600"})}
     hosts = {"api.groq.com": answers[primary], "openrouter.ai": answers[fallback]}
-    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: hosts[r.url.host])) as client:
+    transport = httpx.MockTransport(knowing_versions(lambda r: hosts[r.url.host]))
+    async with httpx.AsyncClient(transport=transport) as client:
         chat = FallbackChat(
             build_chat(client, model="openai/gpt-oss-20b"),
             build_chat(client, model="openai/gpt-oss-20b:free", url="https://openrouter.ai/api/v1"),
@@ -578,5 +581,105 @@ async def test_a_job_requiring_english_above_the_resume_scores_at_most_50(
     assessor, client = assessor_for(lambda _: reply(json.dumps(content)), resume)
     async with client:
         result = await assessor.assess(job(1), DETAILS)
+
+    assert result is not None and result.score == score
+
+
+@pytest.mark.parametrize(
+    ("skill", "versioned", "asked", "sent"),
+    [
+        ("NR 10", False, "Exige NR 35.", "Exige NR 35."),
+        ("nr 10", False, "Exige NR 35.", "Exige NR 35."),
+        ("CPA 10", False, "Exige CPA 20.", "Exige CPA 20."),
+        ("ISO 9001", False, "Exige ISO 14001.", "Exige ISO 14001."),
+        ("CPC 47", False, "Exige CPC 06.", "Exige CPC 06."),
+        ("IFRS 16", False, "Exige IFRS 9.", "Exige IFRS 9."),
+        ("UTI", False, "UTI 20 leitos.", "UTI 20 leitos."),
+        ("Java 11", True, "Exige Java 17, Java 5 anos.", "Exige Java, Java 5 anos."),
+        ("PHP", True, "Exige PHP 8.", "Exige PHP."),
+        ("MySQL", True, "Exige MySQL 8.", "Exige MySQL."),
+    ],
+)
+async def test_only_a_number_that_is_a_version_is_dropped(skill: str, versioned: bool, asked: str, sent: str) -> None:
+    """BR-005: NR 10 and NR 35 are different trainings, and Java 11 and Java 17 the same skill."""
+    prompts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["messages"][1]["content"])
+        return reply(GOOD)
+
+    assessor, client = assessor_for(handler, skilled(skill), [skill] if versioned else [])
+    async with client:
+        await assessor.assess(job(1), DETAILS.model_copy(update={"description": asked}))
+
+    in_resume, in_job = prompts[0].split("JOB:")
+    assert sent in in_job
+    assert (skill in in_resume) is (not versioned or skill in ("PHP", "MySQL"))
+
+
+async def test_the_skills_are_asked_about_once_and_without_contact_data(resume: Resume) -> None:
+    questions: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["response_format"]["json_schema"]["name"] != "skill_kinds":
+            return reply(GOOD)
+        questions.append(body["messages"][1]["content"])
+        return reply(json.dumps({"skills": [{"name": "Go", "kind": "software"}]}))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assessor = JobAssessor(build_chat(client, model="m"), resume)
+        await assessor.assess(job(1), DETAILS)
+        await assessor.assess(job(2), DETAILS)
+
+    (question,) = questions
+    assert json.loads(question) == {"title": "Engenheira de Dados", "skills": ["Airflow", "Go", "Kafka", "Rust"]}
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(401), reply("not json")], ids=["down", "unusable"])
+async def test_the_job_waits_until_the_skills_are_known(resume: Resume, answer: httpx.Response) -> None:
+    """BR-002: no guess, and an unusable answer about the skills never counts against the job."""
+    answers = iter([answer, reply(json.dumps({"skills": []})), reply(GOOD)])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(answers))) as client:
+        assessor = JobAssessor(build_chat(client, model="m"), resume)
+        assert await assessor.assess(job(1), DETAILS) is None
+        assert await assessor.assess(job(1), DETAILS) is not None
+
+
+async def test_only_software_has_versions() -> None:
+    kinds = {"Java 11": "software", "NR 10": "standard", "UTI": "other"}
+    answer = reply(json.dumps({"skills": [{"name": name, "kind": kind} for name, kind in kinds.items()]}))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: answer)) as client:
+        assert await versioned_skills(build_chat(client, model="m"), "Profissional", list(kinds)) == {"Java 11"}
+
+
+async def test_an_answer_about_a_skill_the_resume_lacks_changes_nothing() -> None:
+    prompts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["messages"][1]["content"])
+        return reply(GOOD)
+
+    assessor, client = assessor_for(handler, skilled("Java 11", "NR 10"), ["java 11 ", "COBOL", ""])
+    async with client:
+        await assessor.assess(job(1), DETAILS.model_copy(update={"description": "Java 17, COBOL 85 e NR 35."}))
+
+    assert "Java, COBOL 85 e NR 35." in prompts[0]
+
+
+@pytest.mark.parametrize(
+    ("skill", "description", "score"),
+    [
+        ("NR 10", "Exige NR 35.", 30),
+        ("NR 10", "Exige NR 10.", 95),
+        ("NR 10", "Exige NR-10.", 95),
+        ("NR-10", "Exige NR-10.", 95),
+        ("NR 10", "Exige NR 100.", 30),
+    ],
+)
+async def test_another_standard_with_the_same_acronym_is_not_evidence(skill: str, description: str, score: int) -> None:
+    assessor, client = assessor_for(lambda _: scored([]), skilled(skill), [])
+    async with client:
+        result = await assessor.assess(job(1), DETAILS.model_copy(update={"description": description}))
 
     assert result is not None and result.score == score
