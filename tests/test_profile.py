@@ -39,6 +39,38 @@ def test_a_resume_without_any_skill_stops_the_worker() -> None:
     assert "Dados" not in str(error.value)
 
 
+@pytest.mark.parametrize("section", ["projetos", "formacao", "idiomas"])
+def test_an_optional_section_may_be_absent_blank_or_empty(section: str) -> None:
+    full = yaml.safe_load(RESUME_YAML)
+    absent = {key: value for key, value in full.items() if key != section}
+    for data in (absent, full | {section: None}, full | {section: []}):
+        profile = load_profile(make_settings(resume_file="", resume_yaml=yaml.safe_dump(data, allow_unicode=True)))
+        assert profile.resume.empty_sections == [section]
+
+
+@pytest.mark.parametrize(
+    ("section", "written"),
+    [
+        ("formacao", "formação"),
+        ("formacao", "FORMACAO"),
+        ("formacao", "formcao"),
+        ("projetos", "projeto"),
+        ("idiomas", "Idiomas"),
+    ],
+)
+def test_a_misspelt_optional_section_stops_the_worker(section: str, written: str) -> None:
+    full = yaml.safe_load(RESUME_YAML)
+    full[written] = full.pop(section)
+    with pytest.raises(RuntimeError, match=f"misspelt section: rename it to {section}$"):
+        load_profile(make_settings(resume_file="", resume_yaml=yaml.safe_dump(full, allow_unicode=True)))
+
+
+def test_an_unknown_section_with_another_name_does_not_stop_the_worker() -> None:
+    bare = {key: value for key, value in yaml.safe_load(RESUME_YAML).items() if key != "formacao"}
+    text = yaml.safe_dump(bare | {"informacao": "x", "registros": ["x"], 2026: "x"}, allow_unicode=True)
+    assert load_profile(make_settings(resume_file="", resume_yaml=text)).resume.empty_sections == ["formacao"]
+
+
 def test_a_character_the_font_cannot_print_is_named_by_field_only() -> None:
     with pytest.raises(RuntimeError, match="cannot print in: titulo") as error:
         load_profile(make_settings(resume_file="", resume_yaml=_with(titulo="Programista Łódź")))

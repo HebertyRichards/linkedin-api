@@ -1,5 +1,7 @@
 import json
 import logging
+import re
+import zlib
 from collections.abc import Collection
 from dataclasses import replace
 from datetime import date
@@ -7,17 +9,19 @@ from datetime import date
 import httpx
 import pytest
 
+from app.channels.base import Attachment
 from app.errors import UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
 from app.services.assessor import JobAssessor, technology_names
-from app.services.form_text import MAX_SKILLS, gupy_text, infojobs_text, solides_text
+from app.services.form_text import FORMS, MAX_SKILLS, gupy_text, infojobs_text, solides_text
 from app.services.llm import FallbackChat
 from app.services.messages import job_message
 from app.services.resume_pdf import LABELS, latin1, render_pdf
 from app.services.tailor import (
     ResumeTailor,
     TailorChoice,
+    TailoredFile,
     _choices_text,
     _filename,
     asked_names,
@@ -139,6 +143,19 @@ def test_pdf_renders_llm_punctuation_and_is_the_same_every_time(resume: Resume, 
     assert first == again
 
 
+@pytest.mark.parametrize("filled", [True, False], ids=["filled", "empty"])
+def test_pdf_has_a_title_only_for_a_section_with_content(resume: Resume, contact: Contact, filled: bool) -> None:
+    if not filled:
+        resume = resume.model_copy(update={"projetos": [], "formacao": [], "idiomas": []})
+
+    pdf = render_pdf(contact, resume.titulo, tailored(resume), resume.formacao, resume.idiomas, "pt", LABELS["pt"])
+
+    streams = re.findall(rb"/FlateDecode.*?stream\n(.*?)\nendstream", pdf, re.DOTALL)
+    text = b"".join(zlib.decompress(stream) for stream in streams).decode("latin-1")
+    assert "EXPERIÊNCIA" in text and "HABILIDADES" in text
+    assert [title in text for title in ("PROJETOS", "FORMAÇÃO", "Idiomas:")] == [filled] * 3
+
+
 @pytest.mark.parametrize("char", ["\u2010", "\u2011", "\u2012", "\u2212", "\u2013"])
 def test_pdf_text_turns_any_dash_into_a_hyphen_not_a_question_mark(char: str) -> None:
     # The PDF showed "full?stack" and "Front?end" for a hyphen the LLM wrote (seen on 2026-11-18).
@@ -226,6 +243,31 @@ def test_gupy_text_lists_every_project_as_an_experience_item(resume: Resume) -> 
     # A personal project without dates asks for them instead of passing for a current job.
     assert "Início: (preencha" in next(block for block in items if "Painel do Clima" in block)
     assert "Ana Exemplo" not in text
+
+
+@pytest.mark.parametrize(
+    ("kind", "label"),
+    [("pessoal", "Projeto próprio"), ("voluntario", "Projeto voluntário"), ("academico", "Projeto acadêmico")],
+)
+def test_a_project_is_labelled_for_what_it_is(kind: str, label: str) -> None:
+    resume = parse_resume(RESUME_YAML.replace("tipo: freelance", f"tipo: {kind}"))
+
+    for form in FORMS.values():
+        assert f"Empresa: {label}: Mapa da Feira\n" in form.text(resume, tailored(resume), "x")
+
+
+def test_nothing_sent_mentions_a_section_the_resume_does_not_have(resume: Resume) -> None:
+    resume = resume.model_copy(update={"projetos": [], "formacao": [], "idiomas": []})
+    result = tailored(resume)
+
+    for form in FORMS.values():
+        text = form.text(resume, result, "x")
+        assert "Empresa: Padaria Modelo" in text and "HABILIDADES" in text
+        assert not re.search("projeto|freelance|formação|idiomas", text, re.IGNORECASE)
+        assert "\n\n\n" not in text
+    file = TailoredFile(resume=result, attachment=Attachment("Curriculo-Acme.pdf", b"%PDF", "x"))
+    message = job_message([job(1)], tailored={job(1).key: file})
+    assert "Destaques: " in message.text and "Projetos" not in message.text + message.html
 
 
 def test_gupy_text_keeps_at_most_the_skills_the_field_takes(resume: Resume) -> None:

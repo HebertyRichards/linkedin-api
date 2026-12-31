@@ -150,8 +150,9 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** vaga da Gupy leva só `Gupy-<empresa>.txt`: cada bloco é um item de Experiência (empresa, cargo, início,
   fim ou atual, descrição), todo projeto entra como experiência com rótulo honesto (freelance com o cliente,
-  projeto pessoal como "Projeto próprio: <nome>"), e no fim vão as 30 habilidades mais ligadas à vaga. Projeto sem
-  `inicio` pede para preencher em vez de inventar a data.
+  projeto pessoal como "Projeto próprio: <nome>", e do mesmo jeito "Projeto voluntário" e "Projeto acadêmico"), e no
+  fim vão as 30 habilidades mais ligadas à vaga. Projeto sem `inicio` pede para preencher em vez de inventar a data.
+  Currículo sem projetos não os menciona.
 - **Why:** a IA da Gupy só lê Experiência e Habilidades, não lê o PDF e não tem campo de projetos (ADR 0008).
 - **Enforced in:** `ResumeTailor.tailor` em `app/services/tailor.py`; `gupy_resume` e `gupy_text` em
   `app/services/form_text.py`.
@@ -162,8 +163,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Rule:** vaga da Sólides leva só `Solides-<empresa>.txt`, com os campos do perfil nesta ordem: Experiência (com todo
   projeto, no rótulo do BR-009), Formação, Habilidades (todas, da mais ligada à vaga), Idiomas e Sobre mim (o resumo
   ajustado). O que o currículo não tem (grau da formação, nível da habilidade, data de projeto) sai como "preencha",
-  nunca inventado. CPF, salário, endereço e as perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada
-  contra esse texto.
+  nunca inventado; Formação ou Idiomas que o currículo não tem ficam de fora, sem o título. CPF, salário, endereço e as
+  perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada contra esse texto.
 - **Why:** lá a candidatura usa um perfil único, digitado em campos, e a maioria das vagas não tem onde anexar um
   arquivo (ADR 0016).
 - **Enforced in:** `FORMS` e `solides_text` em `app/services/form_text.py`; `ResumeTailor.tailor` em
@@ -175,8 +176,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** vaga do InfoJobs leva só `InfoJobs-<empresa>.txt`, com os campos nesta ordem: Resumo profissional (o resumo
   ajustado), Experiência (com todo projeto, no rótulo do BR-009), Formação, Habilidades (todas, da mais ligada à vaga) e
-  Idiomas. O que o currículo não tem sai como "preencha", nunca inventado. Nível hierárquico, área, pretensão salarial e
-  as perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada contra esse texto.
+  Idiomas. O que o currículo não tem sai como na Sólides (BR-026). Nível hierárquico, área, pretensão salarial e as
+  perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada contra esse texto.
 - **Why:** lá a adequação à vaga sai dos [campos do formulário](https://supportcenter.infojobs.com.br/hc/pt-br/articles/41245641295249),
   e o arquivo anexado é só um complemento. O resumo vem primeiro porque os recrutadores buscam por palavras dele e das
   experiências.

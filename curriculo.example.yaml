@@ -1,6 +1,8 @@
 # Example resume with made-up data. Copy it to curriculo.yaml (git-ignored) and replace the content:
 #     cp curriculo.example.yaml curriculo.yaml
 # Then set RESUME_FILE=curriculo.yaml in .env. Dates are "YYYY-MM" in quotes.
+# Optional sections: `projetos`, `formacao` and `idiomas`. Leave out the ones you do not have, and nothing sent shows
+# them. The score reads them too: without `idiomas`, a job that requires English counts it as missing.
 
 # Printed on the PDF only. This block is never sent to the AI.
 contato:
@@ -51,7 +53,7 @@ projetos:
   - id: agenda
     nome: Agenda da Clínica
     fixo: true                     # true = always on the PDF; the AI chooses among the others
-    tipo: freelance                # pessoal (default) or freelance
+    tipo: freelance                # pessoal (default), freelance, voluntario or academico
     cliente: Clínica Exemplo       # freelance only; empty = "Freelancer (autônomo)" on the Gupy text
     cargo: Desenvolvedora
     inicio: "2025-01"

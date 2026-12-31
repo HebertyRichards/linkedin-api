@@ -71,7 +71,7 @@ def _resume_lines(tailored: TailoredFile | None, assessment: Assessment | None =
         *score,
         *([f"Resumo: {clip(resume.resumo, 220)}"] if resume.resumo else []),
         "Destaques: " + "; ".join(clip(text, 90) for text in top),
-        "Projetos: " + " + ".join(project.nome for project in resume.projetos),
+        *(["Projetos: " + " + ".join(project.nome for project in resume.projetos)] if resume.projetos else []),
     ]
 
 
