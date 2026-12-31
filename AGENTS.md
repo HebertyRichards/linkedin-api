@@ -49,6 +49,7 @@ app/
   channels/                # Notifier protocol + email (Resend) + whatsapp (Evolution) + telegram (Bot API) +
                            # factory (build_channels)
   services/                # watcher (the cycle), dispatcher (primary -> fallback), messages (text),
+                           # workplace (which places go out, BR-001), cities (its cities checked with IBGE at boot),
                            # profile (reads and checks the resume at boot), ai (builds assessor + tailor),
                            # llm (chat client, one breaker per model), assessor (job score),
                            # tailor (resume for jobs scored 50+), resume_pdf (fpdf2 render),

@@ -125,8 +125,8 @@ nunca mostra os valores.
 | `JOB_KEYWORDS` | sim | — | Até 3 buscas, separadas por vírgula: `python, typescript`, na sintaxe do LinkedIn (`(a OR b) NOT senior`). Teste cada termo antes na busca do LinkedIn: um termo que ele não reconhece é ignorado, e a busca devolve vaga de qualquer área. As outras fontes recebem o mesmo valor: cada alternativa do OR é uma requisição, as aspas são retiradas, e o worker aplica os termos do NOT no título |
 | `JOB_LOCATION` | sim | — | Nome em **inglês**, como o LinkedIn escreve: `Brazil`, `São Paulo`. `Brasil` é ignorado pelo LinkedIn e devolve vagas dos EUA. Na Gupy, na Sólides e no InfoJobs ficam só as vagas cuja cidade, estado ou país é o informado (a Gupy tem vagas fora do Brasil também). Remotar, Himalayas e Workable ignoram este valor: são fixos no Brasil |
 | `WORKPLACE_REMOTE` | não | `true` | `true` aceita vaga remota, de qualquer lugar |
-| `WORKPLACE_HYBRID_IN` | não | `BR` | Onde aceitar vaga híbrida: siglas dos estados separadas por vírgula (`SP,RJ`), `BR` para qualquer lugar do Brasil ou vazio para nunca |
-| `WORKPLACE_ONSITE_IN` | sim (pode ser vazia) | — | O mesmo para vaga presencial: `SP`, `SP,RJ`, `BR`, ou vazia (`WORKPLACE_ONSITE_IN=`) para nunca. Sem ela o worker não sobe. Veja [Trabalho presencial](#trabalho-presencial). Vaga híbrida ou presencial cujo estado não dá para ler é descartada; vaga em que a IA não achou o modelo de trabalho passa. Pelo menos um dos três modelos precisa ser aceito, senão o boot para |
+| `WORKPLACE_HYBRID_IN` | não | `BR` | Onde aceitar vaga híbrida: siglas dos estados (`SP,RJ`) ou cidades com o estado (`São Paulo/SP,Santo André/SP`), separadas por vírgula, `BR` para qualquer lugar do Brasil ou vazio para nunca |
+| `WORKPLACE_ONSITE_IN` | sim (pode ser vazia) | — | O mesmo para vaga presencial: `SP`, `SP,RJ`, `São Paulo/SP`, `BR`, ou vazia (`WORKPLACE_ONSITE_IN=`) para nunca. Sem ela o worker não sobe. Veja [Trabalho presencial](#trabalho-presencial). Vaga híbrida ou presencial cujo lugar não dá para ler é descartada; vaga em que a IA não achou o modelo de trabalho passa. Pelo menos um dos três modelos precisa ser aceito, senão o boot para |
 | `SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`, `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`, `SOURCE_SOLIDES`, `SOURCE_INFOJOBS` | não | `true` | Uma por plataforma: sem a variável, ela é lida; `false` desliga. Veja [Escolher as plataformas](#escolher-as-plataformas) |
 | `RESEND_API_KEY` | email | — | Chave de API do Resend |
 | `EMAIL_TO` | email | — | Quem recebe o email |
@@ -216,11 +216,20 @@ Em programação, vaga presencial costuma ser exceção; em enfermagem, transpor
 |---|---|
 | Presencial só no estado de São Paulo | `WORKPLACE_ONSITE_IN=SP` |
 | Presencial em mais de um estado | `WORKPLACE_ONSITE_IN=SP,RJ` |
+| Presencial em uma ou mais cidades | `WORKPLACE_ONSITE_IN=São Paulo/SP,Santo André/SP` |
+| Presencial em uma cidade e em outro estado inteiro | `WORKPLACE_ONSITE_IN=Santo André/SP,RJ` |
 | Presencial em qualquer lugar do Brasil | `WORKPLACE_ONSITE_IN=BR` |
 | Nunca presencial | `WORKPLACE_ONSITE_IN=` |
 
 - **Preencha antes de rodar.** A vaga recusada é marcada como vista: com `STATE_FILE`, mudar a variável depois não a traz
   de volta.
+- **A cidade vai sempre com o estado** (`Santo André/SP`), porque há nomes repetidos. Acento e maiúscula não importam. O
+  nome é conferido uma vez no boot, na lista do IBGE: se a cidade não existe, o worker não sobe e mostra o nome mais
+  parecido. Com o IBGE fora do ar, ele sobe com um aviso no log.
+- **`WORKPLACE_*` filtra, `JOB_LOCATION` busca.** Para cidades do mesmo estado, use o nome do estado, como
+  `JOB_LOCATION=São Paulo`: no LinkedIn, ele trouxe vagas do estado, não só da capital. Na Gupy, na Sólides e no InfoJobs,
+  isso deixa de fora a vaga remota ligada a outro estado. Para cidades de estados diferentes, use `Brazil`; vaga de outro
+  lugar também recebe nota antes de ser descartada, e isso gasta a cota da IA.
 - **O `modelos_trabalho` do currículo não filtra vaga.** Se ele diz "Presencial" e a variável está vazia, um aviso sai no
   log do boot.
 - **Confira no log:** a linha `Watching ...`, no boot, mostra o que é aceito (`remote: yes, hybrid: BR, on-site: SP`).

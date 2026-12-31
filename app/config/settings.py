@@ -7,7 +7,7 @@ from pydantic import AliasChoices, Field, SecretStr, ValidationError, Validation
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.schemas.job import Source
-from app.services.workplace import ANYWHERE, STATES, WorkplaceFilter
+from app.services.workplace import ANYWHERE, WorkplaceFilter, place_key, read_place
 
 Channel = Literal["email", "whatsapp", "telegram"]
 
@@ -42,7 +42,8 @@ class Settings(BaseSettings):
     job_location: str = Field(..., min_length=2)
     poll_interval_seconds: int = Field(default=1800, ge=60)
     state_file: str = Field(default="")
-    # BR-001: which workplaces go out. States by code (SP,RJ); BR is anywhere in Brazil; empty is never.
+    # BR-001: which workplaces go out. States by code (SP,RJ), cities with their state (Santo André/SP);
+    # BR is anywhere in Brazil; empty is never.
     # WORKPLACE_ONSITE_IN must be set, even if empty: on-site is the rule in some professions and unwanted in others.
     workplace_remote: bool = Field(default=True)
     workplace_hybrid_in: str = Field(default=ANYWHERE)
@@ -117,12 +118,21 @@ class Settings(BaseSettings):
 
     @field_validator("workplace_hybrid_in", "workplace_onsite_in")
     @classmethod
-    def _states(cls, v: str) -> str:
-        codes = {part.strip().upper() for part in v.split(",") if part.strip()}
-        unknown = codes - STATES.keys() - {ANYWHERE}
+    def _places(cls, v: str) -> str:
+        places: dict[str, str] = {}
+        unknown: list[str] = []
+        for part in filter(None, map(str.strip, v.split(","))):
+            place = read_place(part)
+            if place is None:
+                unknown.append(part)
+            else:
+                places.setdefault(place_key(place), place)
         if unknown:
-            raise ValueError(f"must be state codes such as SP,RJ or {ANYWHERE}; unknown: {', '.join(sorted(unknown))}")
-        return ",".join(sorted(codes))
+            raise ValueError(
+                f"must be state codes (SP,RJ), cities with their state (Santo André/SP,São Paulo/SP) or {ANYWHERE}; "
+                f"unknown: {', '.join(unknown)}"
+            )
+        return ",".join(places.values())
 
     @field_validator("email_to", "email_from", "admin_email_to")
     @classmethod
@@ -194,8 +204,9 @@ class Settings(BaseSettings):
         }
         if "workplace_onsite_in" not in self.model_fields_set:
             raise ValueError(
-                "WORKPLACE_ONSITE_IN is missing: set the states where an on-site job is wanted (SP or SP,RJ), "
-                "BR for anywhere in Brazil, or leave it empty (WORKPLACE_ONSITE_IN=) for never"
+                "WORKPLACE_ONSITE_IN is missing: set the states or cities where an on-site job is wanted "
+                "(SP,RJ or Santo André/SP), BR for anywhere in Brazil, or leave it empty "
+                "(WORKPLACE_ONSITE_IN=) for never"
             )
         if not (self.workplace_remote or self.workplace_hybrid_in or self.workplace_onsite_in):
             raise ValueError("no workplace is wanted: set WORKPLACE_REMOTE, WORKPLACE_HYBRID_IN or WORKPLACE_ONSITE_IN")

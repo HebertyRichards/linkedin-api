@@ -10,8 +10,10 @@ from app.channels.factory import build_channels
 from app.channels.telegram import TelegramInbox
 from app.config.logging_config import setup_logging
 from app.config.settings import Settings, get_settings
+from app.errors import UnknownCityError
 from app.schemas.resume import Profile, Resume
 from app.services.ai import build_ai
+from app.services.cities import check_cities
 from app.services.commands import Commands
 from app.services.daily_report import build_report
 from app.services.dispatcher import Dispatcher
@@ -54,7 +56,7 @@ def log_start(settings: Settings, sources: list[JobSource], resume: Resume) -> N
     if resume.perfil_busca.wants_onsite and not settings.workplace_onsite_in:
         logger.warning(
             "The resume asks for on-site jobs, but WORKPLACE_ONSITE_IN is empty: every on-site job is dropped and "
-            "marked as seen. Set it to the wanted states, such as WORKPLACE_ONSITE_IN=SP"
+            "marked as seen. Set it to the wanted states or cities, such as WORKPLACE_ONSITE_IN=SP"
         )
 
 
@@ -65,6 +67,7 @@ async def run(settings: Settings, profile: Profile) -> None:
     # One client for the whole process: a new one per call would redo DNS + TCP + TLS every time.
     async with build_http_client() as client:
         report = build_report(settings, client)  # before the state is read: a broken file is a failure to report
+        await check_cities(client, settings.workplaces)
         store = SeenStore(Path(settings.state_file) if settings.state_file else None)
         store.load()
         sources, gupy = build_sources(client, settings.sources)
@@ -117,7 +120,10 @@ def main() -> None:
     setup_logging(
         settings.log_level, json_logs=settings.log_json or settings.is_production, service=settings.service_name
     )
-    asyncio.run(run(settings, profile))
+    try:
+        asyncio.run(run(settings, profile))
+    except UnknownCityError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

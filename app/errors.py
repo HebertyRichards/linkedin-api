@@ -25,6 +25,10 @@ class CircuitOpenError(SourceUnavailableError):
         super().__init__("circuit open", blocked=True)
 
 
+class UnknownCityError(Exception):
+    """A configured city does not exist in its state: the boot stops."""
+
+
 class RetryableError(Exception):
     """A failed attempt worth repeating: network error, 429 or 5xx."""
 

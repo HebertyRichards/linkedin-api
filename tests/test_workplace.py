@@ -65,3 +65,39 @@ def test_the_filter_says_what_it_accepts() -> None:
     assert str(WorkplaceFilter()) == "remote: yes, hybrid: BR, on-site: never"
     states = WorkplaceFilter(remote=False, hybrid_in=frozenset(), onsite_in=frozenset({"SP", "RJ"}))
     assert str(states) == "remote: never, hybrid: never, on-site: RJ+SP"
+
+
+SP_CITIES = frozenset({"São Paulo/SP", "Santo André/SP"})
+
+
+@pytest.mark.parametrize(
+    ("places", "location", "wanted"),
+    [
+        (SP_CITIES, "Santo André, SP (Presencial)", True),
+        (SP_CITIES, "São Paulo, São Paulo, Brazil", True),
+        (SP_CITIES, "SANTO ANDRE, SP", True),
+        (SP_CITIES, "São Paulo, State of São Paulo (Presencial)", True),
+        (SP_CITIES, "Campinas, SP", False),
+        (SP_CITIES, "Santo André, PB", False),
+        # "São Paulo" alone may be the state, and a region is not a city: no city is read (fail closed).
+        (SP_CITIES, "São Paulo, Brazil", False),
+        (SP_CITIES, "São Paulo", False),
+        (SP_CITIES, "Greater São Paulo Area", False),
+        (SP_CITIES, "Brazil", False),
+        (SP_CITIES, "", False),
+        ({"São Paulo/SP", "Niterói/RJ"}, "Niterói, Rio de Janeiro, Brazil", True),
+        ({"São Paulo/SP", "Niterói/RJ"}, "Rio de Janeiro, RJ", False),
+        ({"Santo André/SP", "RJ"}, "Rio de Janeiro, RJ", True),
+        ({"Santo André/SP", "RJ"}, "Santo André, SP", True),
+        ({"Santo André/SP", "RJ"}, "Campinas, SP", False),
+        ({"Santo André/SP", "BR"}, "Recife, PE", True),
+        ({"Brasília/DF"}, "Brasília, Federal District, Brazil", True),
+        ({"estrela d'oeste/SP"}, "Estrela d\u2019Oeste, SP", True),
+        ({"Embu Guaçu/SP"}, "Embu-Guaçu, SP", True),
+    ],
+)
+def test_a_city_is_matched_with_its_state(places: set[str], location: str, wanted: bool) -> None:
+    cities = WorkplaceFilter(hybrid_in=frozenset(places), onsite_in=frozenset(places))
+    assert cities.accepts("onsite", location) is wanted
+    assert cities.accepts("hybrid", location) is wanted
+    assert cities.accepts("remote", location) and cities.accepts("unknown", location)
