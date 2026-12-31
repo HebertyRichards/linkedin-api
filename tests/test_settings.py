@@ -94,10 +94,26 @@ def test_workplace_states_are_codes_and_something_is_wanted() -> None:
     workplaces = make_settings(workplace_hybrid_in=" sp, rj ,").workplaces
     assert workplaces.remote and workplaces.hybrid_in == {"RJ", "SP"} and workplaces.onsite_in == frozenset()
     assert make_settings().workplaces.hybrid_in == {"BR"}
-    with pytest.raises(ValidationError, match="unknown: SAO PAULO"):
+    with pytest.raises(ValidationError, match="unknown: Sao Paulo"):
         make_settings(workplace_hybrid_in="Sao Paulo")
     with pytest.raises(ValidationError, match="no workplace is wanted"):
         make_settings(workplace_remote=False, workplace_hybrid_in="", workplace_onsite_in="")
+
+
+def test_workplaces_take_cities_with_their_state() -> None:
+    typed = " Santo André / sp ,SANTO  ANDRE/SP, São  Paulo/SP, rj, Niterói/RJ "
+    workplaces = make_settings(workplace_hybrid_in=typed, workplace_onsite_in=typed).workplaces
+    assert workplaces.onsite_in == workplaces.hybrid_in == {"Santo André/SP", "São Paulo/SP", "RJ", "Niterói/RJ"}
+    assert "on-site: Niterói/RJ+RJ+Santo André/SP+São Paulo/SP" in str(workplaces)
+
+
+@pytest.mark.parametrize(
+    "place", ["Santo André", "Santo André/XX", "Santo André/BR", "Santo André/", "/SP", "SP/", "12/SP"]
+)
+@pytest.mark.parametrize("variable", ["workplace_hybrid_in", "workplace_onsite_in"])
+def test_a_city_without_a_valid_state_is_refused_with_an_example(variable: str, place: str) -> None:
+    with pytest.raises(ValidationError, match=f"Santo André/SP.*unknown: {place}"):
+        make_settings(**{variable: f"RJ,{place}"})
 
 
 def test_the_on_site_choice_is_made_by_the_person_never_assumed() -> None:

@@ -16,24 +16,31 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Rule:** uma vaga com nota abaixo de 50, fora do modelo de trabalho escolhido ou encerrada é marcada como vista e
   nunca sai, em nenhum canal. A nota que decide é a do currículo base. O modelo de trabalho é configurado assim:
   - `WORKPLACE_REMOTE` (padrão `true`) aceita vaga remota de qualquer lugar;
-  - `WORKPLACE_HYBRID_IN` (padrão `BR`) e `WORKPLACE_ONSITE_IN` (obrigatória) listam as siglas dos estados
-    (`SP,RJ`) onde vaga híbrida ou presencial é aceita; `BR` é qualquer lugar do Brasil e vazio é nunca;
+  - `WORKPLACE_HYBRID_IN` (padrão `BR`) e `WORKPLACE_ONSITE_IN` (obrigatória) listam onde vaga híbrida ou
+    presencial é aceita: siglas dos estados (`SP,RJ`), cidades com o estado (`São Paulo/SP,Santo André/SP`) ou os dois
+    juntos; `BR` é qualquer lugar do Brasil e vazio é nunca. Acento, maiúscula, espaço e hífen não contam;
+  - cidade sem estado (`Santo André`) ou com sigla inválida não deixa o worker subir. Havendo cidade na lista, o boot
+    confere os nomes uma vez na API pública do IBGE, que recebe só as siglas dos estados: cidade que não existe no
+    estado para o boot e mostra o nome mais parecido; com o IBGE fora do ar, o worker sobe com um aviso no log;
   - sem `WORKPLACE_ONSITE_IN`, nem vazia, o worker não sobe. O log do boot mostra os modelos aceitos;
   - o `modelos_trabalho` do currículo não filtra vaga. Se ele pede "Presencial" e `WORKPLACE_ONSITE_IN` está vazia, o
     boot avisa no log;
   - o estado vem do local da vaga (`Campinas, SP`, `São Paulo, São Paulo, Brazil`). Vaga híbrida ou presencial
-    cujo estado não dá para ler (só `Brazil`) é descartada;
+    cujo estado não dá para ler (só `Brazil`) é descartada. A cidade é a primeira parte do local e só vale com o estado
+    depois dela: `São Paulo, Brazil` e `Greater São Paulo Area` não têm cidade, e só passam por `SP` ou `BR`;
   - vaga em que a IA não achou o modelo de trabalho (`unknown`) passa;
   - a vaga encerrada é descartada antes de qualquer chamada à IA. Com a nota já guardada e sem currículo pronto, a página
     é aberta de novo e vale a mesma regra. Na Sólides, que não informa a situação, encerrada é a vaga que o servidor não
     encontra mais; no InfoJobs, a que a página diz que não está mais disponível.
 - **Why:** o aviso tem que valer a candidatura; marcar a descartada evita gastar a cota da IA com ela de novo. O
-  modelo de trabalho por estado deixa aceitar híbrido perto de casa e só remoto longe. Vaga presencial é exceção em
+  modelo de trabalho por estado ou cidade deixa aceitar híbrido perto de casa e só remoto longe. A cidade vai com o
+  estado porque o nome se repete (Santo André existe em SP e na PB), e é conferida porque um erro de digitação
+  descartaria todas as vagas dela em silêncio. Vaga presencial é exceção em
   programação e quase a regra em enfermagem, transporte ou loja: nenhum padrão serve para todos, e a vaga descartada
   não volta, então a escolha é de quem configura.
 - **Enforced in:** `MIN_SCORE` em `app/services/tailor.py`; `Watcher._assess` em `app/services/watcher.py`;
-  `WorkplaceFilter` em `app/services/workplace.py`; `Settings` em `app/config/settings.py`; `log_start` em
-  `app/main.py`.
+  `WorkplaceFilter` em `app/services/workplace.py`; `check_cities` em `app/services/cities.py`; `Settings` em
+  `app/config/settings.py`; `log_start` em `app/main.py`.
 - **Exceptions:** o `/vagas` lista qualquer nota (BR-015). A vaga com o currículo já pronto, que só espera um canal, não
   tem a página aberta de novo: pode sair encerrada.
 
@@ -257,7 +264,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### BR-012: O local da busca
 
-- **Rule:** `JOB_LOCATION` vai em inglês, como o LinkedIn escreve (`Brazil`, `São Paulo`). Na Gupy, na Sólides e no InfoJobs, fica a vaga cuja
+- **Rule:** `JOB_LOCATION` aceita um lugar só e vai em inglês, como o LinkedIn escreve (`Brazil`, `São Paulo`). Na Gupy, na Sólides e no InfoJobs, fica a vaga cuja
   cidade, estado ou país (Brasil quando o estado vem preenchido) é a primeira parte do `JOB_LOCATION`, sem acento nem
   maiúscula; vaga sem local nenhum, ou de "Todo Brasil" no InfoJobs, passa. Remotar, Himalayas e Workable ficam só com o Brasil.
 - **Why:** o LinkedIn ignora `Brasil` e volta vagas dos EUA; a Gupy também tem vagas fora do Brasil (Lisboa, Coimbra)
