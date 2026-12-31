@@ -1,5 +1,5 @@
 # ruff: noqa: T201  (a CLI: printing is its output)
-"""Bench: does the model tell a version (PHP 8) from a number that is part of the name (CPA 20)? Asks about made-up
+"""Bench: does the model tell software (PHP 8: a version) from the rest (CPA 20: part of the name)? Asks about made-up
 resumes of several professions, prints each wrong answer, and then what it says of your own resume (BR-005).
 
 Uses the worker's settings and spends 1 LLM call per profession, plus 1. Nothing is sent and nothing is marked.
@@ -20,8 +20,8 @@ from app.services.profile import load_profile
 # the other names are the real test.
 CASES: dict[str, tuple[set[str], set[str]]] = {
     "Desenvolvedor Full-Stack": (
-        {"Java 11", "PHP 8", "MySQL", ".NET", "Node JS", "PL/SQL", "kafka", "Angular 15"},
-        {"Office 365", "ISO 27001"},
+        {"Java 11", "PHP 8", "MySQL", ".NET", "Node JS", "PL/SQL", "kafka", "Angular 15", "Office 365"},
+        {"ISO 27001"},
     ),
     "Eletricista": ({"AutoCAD 2020"}, {"NR 10", "nr 35", "NBR 5410", "Média tensão"}),
     "Contadora": ({"Excel 2016", "Protheus 12"}, {"CPC 47", "IFRS 16", "CRC ativo"}),

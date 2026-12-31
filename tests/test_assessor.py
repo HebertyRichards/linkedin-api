@@ -10,7 +10,7 @@ import pytest
 from app.errors import UnusableReplyError
 from app.schemas.job import JobDetails
 from app.schemas.resume import Resume, load_resume, parse_contact, parse_resume
-from app.services.assessor import JobAssessor, technologies, without_versions
+from app.services.assessor import JobAssessor, technologies, versioned_skills, without_versions
 from app.services.llm import FallbackChat
 from tests.helpers import DETAILS, RESUME_YAML, build_chat, job, knowing_versions
 
@@ -622,10 +622,10 @@ async def test_the_skills_are_asked_about_once_and_without_contact_data(resume: 
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        if body["response_format"]["json_schema"]["name"] != "versioned_skills":
+        if body["response_format"]["json_schema"]["name"] != "skill_kinds":
             return reply(GOOD)
         questions.append(body["messages"][1]["content"])
-        return reply(json.dumps({"versioned": ["Go"]}))
+        return reply(json.dumps({"skills": [{"name": "Go", "kind": "software"}]}))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         assessor = JobAssessor(build_chat(client, model="m"), resume)
@@ -639,11 +639,18 @@ async def test_the_skills_are_asked_about_once_and_without_contact_data(resume: 
 @pytest.mark.parametrize("answer", [httpx.Response(401), reply("not json")], ids=["down", "unusable"])
 async def test_the_job_waits_until_the_skills_are_known(resume: Resume, answer: httpx.Response) -> None:
     """BR-002: no guess, and an unusable answer about the skills never counts against the job."""
-    answers = iter([answer, reply(json.dumps({"versioned": []})), reply(GOOD)])
+    answers = iter([answer, reply(json.dumps({"skills": []})), reply(GOOD)])
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(answers))) as client:
         assessor = JobAssessor(build_chat(client, model="m"), resume)
         assert await assessor.assess(job(1), DETAILS) is None
         assert await assessor.assess(job(1), DETAILS) is not None
+
+
+async def test_only_software_has_versions() -> None:
+    kinds = {"Java 11": "software", "NR 10": "standard", "UTI": "other"}
+    answer = reply(json.dumps({"skills": [{"name": name, "kind": kind} for name, kind in kinds.items()]}))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: answer)) as client:
+        assert await versioned_skills(build_chat(client, model="m"), "Profissional", list(kinds)) == {"Java 11"}
 
 
 async def test_an_answer_about_a_skill_the_resume_lacks_changes_nothing() -> None:

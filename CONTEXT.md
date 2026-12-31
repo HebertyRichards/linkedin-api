@@ -97,9 +97,10 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   - vaga de outra profissão que não a do título do currículo (`titulo` no YAML) vai no máximo a 10, seja qual for
     a profissão. A profissão vem do currículo, e não de uma variável, para não haver duas fontes que discordam;
   - versão não é falta: "Java 17" vira "Java" antes de ir para a IA ("Java 5 anos" e "S3" ficam). Número que faz
-    parte do nome fica: NR 10 e NR 35 são treinamentos diferentes, e um não prova o outro. Quem separa os dois é a
-    IA, numa pergunta só com o título e as habilidades do currículo, feita uma vez por execução. Habilidade que ela
-    não devolve mantém o número; sem resposta válida, a vaga espera e nada é contado para ela (BR-002);
+    parte do nome fica: NR 10 e NR 35 são treinamentos diferentes, e um não prova o outro. Só
+    software tem versão, e quem diz o que cada habilidade é (software, norma ou outra coisa) é a IA, numa pergunta só
+    com o título e as habilidades do currículo, feita uma vez por execução. Habilidade que ela não devolve mantém o
+    número; sem resposta válida, a vaga espera e nada é contado para ela (BR-002);
   - "ou" é alternativa e "e" é soma; tecnologia parecida e item desejável baixam bem menos que um requisito.
 - **Why:** sem essas regras a IA dava 100 a uma vaga de vendas de uma frase, contava versão como falta, aplicava o
   limite de sênior só às vezes e deixava passar vaga com inglês fluente para um currículo A2. Só a palavra igual não

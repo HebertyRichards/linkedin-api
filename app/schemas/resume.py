@@ -162,10 +162,21 @@ class TailoredResume(_Model):
     habilidades: list[str]
 
 
-class VersionedSkills(_Model):
-    """The LLM's answer on which skills have a version number. Untrusted: only the names the resume has count."""
+class SkillKind(StrEnum):
+    software = "software"
+    standard = "standard"
+    other = "other"
 
-    versioned: tuple[str, ...]
+
+class SortedSkill(_Model):
+    name: str
+    kind: SkillKind
+
+
+class SkillKinds(_Model):
+    """The LLM's answer on what each skill of the resume is. Untrusted: only the names the resume has count."""
+
+    skills: tuple[SortedSkill, ...]
 
 
 def read_resume_file(path: Path) -> str:

@@ -7,7 +7,7 @@ from typing import Protocol
 
 from app.errors import UnusableReplyError
 from app.schemas.job import SOURCE_LABELS, Assessment, Job, JobDetails, PendingCause
-from app.schemas.resume import Resume, SearchProfile, VersionedSkills
+from app.schemas.resume import Resume, SearchProfile, SkillKind, SkillKinds
 from app.services.llm import ChatModel
 from app.utils.place import plain
 
@@ -98,27 +98,39 @@ _RESPONSE_FORMAT = {
     },
 }
 
-# NR 10 and PHP 8 are written alike, so no rule on the text tells a version from a name: the model says which it is.
-_VERSIONS_PROMPT = """You read the skills of a resume. For each one, decide what a number written right after its name
-means in a job posting.
-- It is a version when it only says the release of the same skill, and who knows one release adapts to another
-  (Java 11 and Java 17).
-- It is not a version when it says which one it is (NR 10 and NR 35 are different trainings), or a level, a
-  quantity or a duration.
+# NR 10 and PHP 8 are written alike, so no rule on the text tells a name from a version: the model says what each skill
+# is. Asked about the number itself, gpt-oss-20b missed every technology written without one (MySQL, Excel).
+_KINDS_PROMPT = """You sort the skills of a resume by what each one is:
+- "software": a computer product that comes out in versions, such as a program, a programming language, a framework, a
+  database or an operating system (Java).
+- "standard": a norm, a law, a training, a certification or a professional licence (NR 10).
+- "other": anything else, such as an activity, a place of work, a method or a personal quality.
 Rules:
-- A skill may come without a number: think of the numbers that usually follow its name.
-- "title" is the candidate's profession: use it when a name has more than one meaning.
-- versioned: every skill whose number is a version, copied exactly as given. In doubt, leave the skill out."""
+- Answer for every skill of the list, once each, with its name copied exactly as given.
+- "title" is the candidate's profession: use it when a name has more than one meaning."""
 
-_VERSIONS_FORMAT = {
+_KINDS_FORMAT = {
     "type": "json_schema",
     "json_schema": {
-        "name": "versioned_skills",
+        "name": "skill_kinds",
         "strict": True,
         "schema": {
             "type": "object",
-            "properties": {"versioned": {"type": "array", "items": {"type": "string"}}},
-            "required": ["versioned"],
+            "properties": {
+                "skills": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "kind": {"type": "string", "enum": [kind.value for kind in SkillKind]},
+                        },
+                        "required": ["name", "kind"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["skills"],
             "additionalProperties": False,
         },
     },
@@ -149,13 +161,13 @@ def technologies(resume: Resume) -> set[str]:
 
 
 async def versioned_skills(chat: ChatModel, title: str, names: Collection[str]) -> set[str] | None:
-    """Those of `names` whose number is a version. See ChatModel for None and what it raises."""
+    """Those of `names` whose number is a version: the software. See ChatModel for None and what it raises."""
     question = json.dumps({"title": title, "skills": sorted(names)}, ensure_ascii=False)
-    answer = await chat.complete(_VERSIONS_PROMPT, question, _VERSIONS_FORMAT, VersionedSkills)
+    answer = await chat.complete(_KINDS_PROMPT, question, _KINDS_FORMAT, SkillKinds)
     if answer is None:
         return None
-    told = {name.strip().casefold() for name in answer.versioned}
-    return {name for name in names if name.strip().casefold() in told}
+    software = {skill.name.strip().casefold() for skill in answer.skills if skill.kind is SkillKind.software}
+    return {name for name in names if name.strip().casefold() in software}
 
 
 def technology_names(names: Iterable[str]) -> re.Pattern[str] | None:

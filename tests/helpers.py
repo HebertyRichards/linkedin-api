@@ -48,14 +48,15 @@ def build_chat(
 def knowing_versions(
     handler: Callable[[httpx.Request], httpx.Response], versioned: Collection[str] | None = None
 ) -> Callable[[httpx.Request], httpx.Response]:
-    """Answers the question about the resume's skills with `versioned` (None: every one); `handler` gets the rest."""
+    """Answers what each skill of the resume is, with `versioned` as software (None: every one); `handler` gets the
+    rest."""
 
     def answer(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        if body["response_format"]["json_schema"]["name"] != "versioned_skills":
+        if body["response_format"]["json_schema"]["name"] != "skill_kinds":
             return handler(request)
-        names = json.loads(body["messages"][1]["content"])["skills"] if versioned is None else list(versioned)
-        content = json.dumps({"versioned": names})
+        names = json.loads(body["messages"][1]["content"])["skills"] if versioned is None else versioned
+        content = json.dumps({"skills": [{"name": name, "kind": "software"} for name in names]})
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": content}}]})
 
     return answer
