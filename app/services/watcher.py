@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from app.errors import CircuitOpenError, SourceUnavailableError, UnusableReplyError
-from app.schemas.job import Assessment, Job, JobDetails, Source
+from app.schemas.job import Assessment, Job, JobDetails, PendingCause, Source
 from app.services.assessor import Assessor
 from app.services.dispatcher import Dispatcher
 from app.services.messages import MAX_PER_MESSAGE, batches, job_message, source_down_message
@@ -98,7 +98,7 @@ class _Pages:
     """The job pages of one run, per source: spaced from the same source's previous one, and none after its
     block (a LinkedIn block does not hold the other sources' pages)."""
 
-    fetched: set[Source] = field(default_factory=set)
+    fetched: Counter[Source] = field(default_factory=Counter)
     blocked: set[Source] = field(default_factory=set)
 
 
@@ -106,6 +106,22 @@ class _Pages:
 class ListResult:
     shown: int  # jobs listed in the message
     scored: int  # of those, the ones with a score (the others: job page or LLM down)
+
+
+def _log_pending(pending: Sequence[tuple[Job, PendingCause]]) -> None:
+    keys: dict[PendingCause, list[str]] = {}
+    for job, cause in pending:
+        keys.setdefault(cause, []).append(job.key)
+    for cause, waiting in keys.items():
+        # The cause first: the daily report groups the lines by the first argument.
+        logger.warning(
+            "%s: %d job(s) not scored yet, they wait for the next run: %s", cause, len(waiting), ",".join(waiting)
+        )
+
+
+def _failure(error: SourceUnavailableError, position: str) -> str:
+    """The error and where in the read it came; an open breaker has no position: nothing was asked."""
+    return str(error) if isinstance(error, CircuitOpenError) else f"{error} ({position})"
 
 
 def _given_up(job: Job, failures: dict[str, int], what: str) -> bool:
@@ -322,7 +338,7 @@ class Watcher:
         queue = unseen
         pages = _Pages()
         batch = _Batch([])
-        checked = 0
+        checked = scored = 0
         pending: tuple[Job, ...] = ()
         for _ in range(MAX_DIGEST_ROUNDS):
             group = [job for job in queue if self._can_score(job, pages)][:MAX_PER_MESSAGE]
@@ -332,23 +348,25 @@ class Watcher:
             queue = [job for job in queue if job.key not in taken]
             batch = await self._assess(group, now, pages)
             checked += len(group)
+            scored += len(batch.scores)
             pending += batch.pending
             if batch.jobs:
                 break
         untried = tuple(job for job in queue if not self._can_score(job, pages))
+        _log_pending([(job, self._held_by(job, pages)) for job in untried])
         checked += len(untried)
         pending += untried
         if batch.jobs:
             message = job_message(batch.jobs, batch.scores, batch.tailored)
-            channel = await self._dispatcher.deliver(message)
-            if channel is None:
+            if await self._dispatcher.deliver(message) is None:
                 return None  # left unmarked: the jobs go out in a later run
             self._store.mark(message.keys, now)
             await self._store.save()
         logger.info(
-            "Digest done: %d job(s) sent, %d handled and %d left without a score of %d not seen yet",
+            "Digest done: %d job(s) sent, %d looked at, %d scored and %d pending of %d not seen yet",
             len(batch.jobs),
-            checked - len(pending),
+            checked,
+            scored,
             len(pending),
             len(unseen),
         )
@@ -361,6 +379,10 @@ class Watcher:
         return self._assessor.cached(job) is not None or (
             job.source not in pages.blocked and self._assessor.available()
         )
+
+    def _held_by(self, job: Job, pages: _Pages) -> PendingCause:
+        """Why `_can_score` is False, or why the AI gave no score."""
+        return PendingCause.page_blocked if job.source in pages.blocked else self._assessor.failure()
 
     async def _read_every_source(
         self, window_seconds: int | None, only: Collection[Source] | None = None
@@ -420,6 +442,7 @@ class Watcher:
         """
         answered: list[tuple[str, list[Job]]] = []
         first = self._first_search(source.name)
+        sent_before = source.requests
         for turn in range(len(self._searches)):
             index = (first + turn) % len(self._searches)
             keywords = self._searches[index]
@@ -429,7 +452,8 @@ class Watcher:
                 window_seconds = window(source.name, keywords)
                 jobs = await source.fetch_recent(keywords, self._location, window_seconds=window_seconds)
             except SourceUnavailableError as e:
-                logger.warning("%s search '%s' failed: %s", source.name, keywords, e)
+                failure = _failure(e, f"request {source.requests - sent_before} of this read")
+                logger.warning("%s search '%s' failed: %s", source.name, keywords, failure)
                 if e.blocked:
                     if turn:
                         self._next_search[source.name] = index
@@ -457,17 +481,20 @@ class Watcher:
         tailored: dict[str, TailoredFile] = {}
         closed: set[str] = set()
         unwanted: set[str] = set()
-        pending: list[Job] = []
+        pending: list[tuple[Job, PendingCause]] = []
         for job in jobs:
             self._heartbeat()  # a page, a score and a resume per job: the watchdog must not see a stall
             assessment = self._assessor.cached(job)
             details = None
+            cause: PendingCause | None = None
             if assessment is None and self._can_score(job, pages):
                 details = await self._page(job, pages)
                 if details is None:
-                    if job.source not in pages.blocked and _given_up(job, self._page_failures, "Job page"):
-                        closed.add(job.key)
-                        continue
+                    if job.source not in pages.blocked:
+                        if _given_up(job, self._page_failures, "Job page"):
+                            closed.add(job.key)
+                            continue
+                        cause = PendingCause.page_unavailable
                 elif details.closed:
                     closed.add(job.key)  # no score needed: it is dropped, so no quota spent
                     continue
@@ -479,8 +506,9 @@ class Watcher:
                         if _given_up(job, self._reply_failures, "Score"):
                             closed.add(job.key)
                             continue
+                        cause = PendingCause.ai_unusable
             if assessment is None:
-                pending.append(job)
+                pending.append((job, cause or self._held_by(job, pages)))
                 continue
             scores[job.key] = assessment
             if not self._workplaces.accepts(assessment.workplace, job.location):
@@ -509,11 +537,10 @@ class Watcher:
                 len(unwanted),
                 len(closed),
             )
-        if pending:
-            logger.warning("%d job(s) not scored yet: they wait for the next run", len(pending))
+        _log_pending(pending)
         kept = [job for job in jobs if job.key in scores and job.key not in dropped]
         kept.sort(key=lambda job: scores[job.key].score, reverse=True)
-        return _Batch(kept, scores, tailored, tuple(pending))
+        return _Batch(kept, scores, tailored, tuple(job for job, _ in pending))
 
     async def _page(self, job: Job, pages: _Pages) -> JobDetails | None:
         """The job page from the job's own source, spaced from that source's previous request in the run (a source
@@ -524,11 +551,12 @@ class Watcher:
         source = self._sources[job.source]
         if job.source in pages.fetched and source.pages_need_requests:
             await asyncio.sleep(random.uniform(*self._job_page_spacing))  # noqa: S311
-        pages.fetched.add(job.source)
+        pages.fetched[job.source] += 1
         try:
             return await source.fetch_details(job)
         except SourceUnavailableError as e:
-            logger.warning("Job page of %s unavailable: %s", job.key, e)
+            failure = _failure(e, f"page {pages.fetched[job.source]} of this run")
+            logger.warning("Job page of %s unavailable: %s", job.key, failure)
             if e.blocked:
                 pages.blocked.add(job.source)
             return None
@@ -538,12 +566,10 @@ class Watcher:
         batch = await self._assess(jobs, now, _Pages())
         for group in batches(batch.jobs):
             message = job_message(group, batch.scores, batch.tailored)
-            channel = await self._dispatcher.deliver(message)
-            if channel is None:
+            if await self._dispatcher.deliver(message) is None:
                 return False  # left unmarked on purpose: the next cycle tries these jobs again
             self._store.mark(message.keys, now)
             await self._store.save()
-            logger.info("Notified %d job(s) via %s", len(group), channel)
         return True
 
     async def _track_source_health(self, name: Source, now: datetime, *, all_failed: bool) -> None:
@@ -555,5 +581,6 @@ class Watcher:
             return
         since = self._failing_since.setdefault(name, now)
         if name not in self._down_alert_sent and now - since >= SOURCE_DOWN_ALERT_AFTER:
+            logger.warning("Job source %s down since %s: sending the alert", name, since.isoformat(timespec="minutes"))
             if await self._alerts.deliver(source_down_message(since, name, self._service)) is not None:
                 self._down_alert_sent.add(name)

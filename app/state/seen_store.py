@@ -37,7 +37,13 @@ class SeenStore:
         self._last_read: dict[str, datetime] = {}
 
     def load(self) -> None:
-        if self._path is None or not self._path.exists():
+        if self._path is None:
+            return
+        if not self._path.exists():
+            logger.warning(
+                "STATE_FILE is set but there is no file: no job counts as seen and every search starts a new baseline. "
+                "Expected only on the first boot; after a deploy, the volume is missing"
+            )
             return
         try:
             state = _State.model_validate_json(self._path.read_bytes())

@@ -1,6 +1,7 @@
 import base64
 import json
 import re
+from enum import StrEnum
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -110,6 +111,16 @@ class JobDetails(BaseModel):
     @classmethod
     def _single_line(cls, v: object) -> object:
         return " ".join(v.split())[:MAX_TEXT] if isinstance(v, str) else v
+
+
+class PendingCause(StrEnum):
+    """Why a job has no score yet, as the log says it. The daily report has one line for each."""
+
+    page_blocked = "Page blocked"
+    page_unavailable = "Page unavailable"
+    ai_quota = "AI quota"
+    ai_error = "AI error"
+    ai_unusable = "AI reply unusable"
 
 
 Workplace = Literal["remote", "hybrid", "onsite", "unknown"]

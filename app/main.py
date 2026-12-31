@@ -70,7 +70,7 @@ async def run(settings: Settings, profile: Profile) -> None:
                 build_channels(settings, client), copy="email", stats=report.stats if report else None
             ),
             alerts=Dispatcher([report.notifier]) if report else None,
-            service=settings.railway_service_name,
+            service=settings.service_name,
             store=store,
             searches=settings.searches,
             location=settings.job_location,
@@ -108,7 +108,9 @@ def main() -> None:
         profile = load_profile(settings)
     except RuntimeError as e:
         sys.exit(str(e))
-    setup_logging(settings.log_level, json_logs=settings.log_json or settings.is_production)
+    setup_logging(
+        settings.log_level, json_logs=settings.log_json or settings.is_production, service=settings.service_name
+    )
     asyncio.run(run(settings, profile))
 
 

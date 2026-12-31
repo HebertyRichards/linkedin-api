@@ -39,6 +39,7 @@ class Dispatcher:
                     logger.warning("Copy not delivered, jobs=%s %s", ",".join(message.keys) or "-", failure)
                 else:
                     accepted.append(extra.name)
+            logger.info("Delivered via %s jobs=%s", ", ".join(accepted), ",".join(message.keys) or "-")
             if self._stats is not None:
                 self._stats.delivered(message.sent_jobs, accepted)
             return channel.name

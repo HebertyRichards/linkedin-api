@@ -10,6 +10,14 @@ class SourceUnavailableError(Exception):
         self.retry_after = retry_after
 
 
+class SourceBlockedError(SourceUnavailableError):
+    """The site answered with a block or a rate limit."""
+
+    def __init__(self, status: int, retry_after: float | None) -> None:
+        wait = "" if retry_after is None else f", retry after {retry_after:.0f}s"
+        super().__init__(f"blocked ({status}){wait}", blocked=True, retry_after=retry_after)
+
+
 class CircuitOpenError(SourceUnavailableError):
     """The source's own breaker is open: nothing was asked of the site."""
 

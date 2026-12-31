@@ -103,8 +103,15 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   do Remotar, do Himalayas, do Workable, da Sólides ou do InfoJobs em que nenhuma vaga é reconhecida é falha, e não "0 vagas".
 - **Um ciclo escreve uma linha no log** (`Cycle done: 2 of 2 search(es) answered, 1 new job(s)`) só quando achou vaga
   nova ou uma busca falhou; um ciclo sem novidade sai em `DEBUG`. A linha `Digest done`, a cada 6 horas, mostra que o
-  worker está vivo. Um bloqueio (429) para a leitura daquela fonte ali mesmo, com um aviso só. Os logs vão para
+  worker está vivo: `Digest done: 2 job(s) sent, 20 looked at, 15 scored and 4 pending of 60 not seen yet` (a diferença
+  são as vagas encerradas ou abandonadas). Um bloqueio (429) para a leitura daquela fonte ali mesmo, com um aviso só, que
+  diz em qual requisição da leitura ele veio e a espera pedida pelo site (`Retry-After`), em segundos. Os logs vão para
   o stdout.
+- **O log conta o que houve com cada vaga** pela chave dela (`fonte:id`): `Delivered via telegram jobs=gupy:123` na
+  entrega e, na que ficou sem nota, a causa: `Page blocked`, `Page unavailable`, `AI quota`, `AI error` ou
+  `AI reply unusable`. Cada linha traz também o nome do serviço (`SERVICE_NAME`).
+- **`STATE_FILE` preenchida e o arquivo não existe:** um aviso no log ao subir. É normal só na primeira vez; depois de um
+  deploy, quer dizer que o serviço está sem o volume.
 
 ## Variáveis de ambiente
 
@@ -144,6 +151,7 @@ nunca mostra os valores.
 | `ADMIN_EMAIL_TO` | não | — (sem relatório) | Quem opera o worker: recebe o [relatório diário](#relatório-diário) e os avisos de fonte fora do ar. Precisa de `RESEND_API_KEY` |
 | `LOG_LEVEL` | não | `INFO` | Nível do log |
 | `APP_ENV` | não | `development` | `production` muda os logs para JSON |
+| `SERVICE_NAME` | não | `linkedin-api` | Nome deste worker no log, nos avisos e no relatório, em qualquer hospedagem. Sem ela, vale a `RAILWAY_SERVICE_NAME`, que o Railway preenche sozinho |
 | `LOG_JSON` | não | `false` | `true` muda os logs para JSON sem mexer no `APP_ENV` |
 
 ### Como conseguir cada valor
@@ -227,7 +235,7 @@ canais das vagas.
 - Ele vai pelo Resend mesmo quando os avisos vão só por Telegram ou WhatsApp: nesse caso, preencha `RESEND_API_KEY` e
   deixe `EMAIL_TO` vazia. Sem um domínio verificado, o Resend só entrega no email da sua conta.
 - Um worker por pessoa (um serviço do Railway para cada): preencha em cada serviço. O assunto e o PDF levam o nome do
-  serviço (`RAILWAY_SERVICE_NAME`, que o Railway preenche sozinho).
+  serviço (`SERVICE_NAME`; sem ela, vale a `RAILWAY_SERVICE_NAME`, que o Railway preenche sozinho).
 - Opera o robô para outra pessoa? A lista mostra as vagas que ela recebeu e por que cada uma combina com o currículo
   dela: avise antes.
 - Um dia sem nada para contar também gera relatório, com zeros: se o email não chegou, o worker ou o Resend está fora.
@@ -378,7 +386,8 @@ parte repetida no Telegram é melhor que uma vaga ou um currículo perdido.
   fica em WARNING, então as URLs das requisições não são registradas, e um erro que repita o token sai com ele escondido
   (`<bot-token>`).
 - **Os logs nunca têm headers nem corpo de requisição.** Emails e telefones saem mascarados (`m***@example.com`,
-  `5511*****9999`).
+  `5511*****9999`). Título e empresa da vaga não entram, com uma exceção: o id do Himalayas é `empresa/nome-da-vaga`, como
+  no link público dela, e a chave aparece inteira.
 - **Dado de vaga não é confiável.** Cada vaga passa por um schema com tamanhos limitados, o texto é escapado no HTML do
   email, e os links são montados a partir do id (na Gupy, mais o subdomínio da empresa, validado).
 - **Limites conhecidos das outras fontes:** a mesma vaga publicada em duas fontes chega duas vezes (de propósito, não há
