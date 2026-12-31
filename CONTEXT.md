@@ -16,8 +16,11 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Rule:** uma vaga com nota abaixo de 50, fora do modelo de trabalho escolhido ou encerrada é marcada como vista e
   nunca sai, em nenhum canal. A nota que decide é a do currículo base. O modelo de trabalho é configurado assim:
   - `WORKPLACE_REMOTE` (padrão `true`) aceita vaga remota de qualquer lugar;
-  - `WORKPLACE_HYBRID_IN` (padrão `BR`) e `WORKPLACE_ONSITE_IN` (padrão vazio) listam as siglas dos estados
+  - `WORKPLACE_HYBRID_IN` (padrão `BR`) e `WORKPLACE_ONSITE_IN` (obrigatória) listam as siglas dos estados
     (`SP,RJ`) onde vaga híbrida ou presencial é aceita; `BR` é qualquer lugar do Brasil e vazio é nunca;
+  - sem `WORKPLACE_ONSITE_IN`, nem vazia, o worker não sobe. O log do boot mostra os modelos aceitos;
+  - o `modelos_trabalho` do currículo não filtra vaga. Se ele pede "Presencial" e `WORKPLACE_ONSITE_IN` está vazia, o
+    boot avisa no log;
   - o estado vem do local da vaga (`Campinas, SP`, `São Paulo, São Paulo, Brazil`). Vaga híbrida ou presencial
     cujo estado não dá para ler (só `Brazil`) é descartada;
   - vaga em que a IA não achou o modelo de trabalho (`unknown`) passa;
@@ -25,9 +28,12 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
     é aberta de novo e vale a mesma regra. Na Sólides, que não informa a situação, encerrada é a vaga que o servidor não
     encontra mais; no InfoJobs, a que a página diz que não está mais disponível.
 - **Why:** o aviso tem que valer a candidatura; marcar a descartada evita gastar a cota da IA com ela de novo. O
-  modelo de trabalho por estado deixa aceitar híbrido perto de casa e só remoto longe.
+  modelo de trabalho por estado deixa aceitar híbrido perto de casa e só remoto longe. Vaga presencial é exceção em
+  programação e quase a regra em enfermagem, transporte ou loja: nenhum padrão serve para todos, e a vaga descartada
+  não volta, então a escolha é de quem configura.
 - **Enforced in:** `MIN_SCORE` em `app/services/tailor.py`; `Watcher._assess` em `app/services/watcher.py`;
-  `WorkplaceFilter` em `app/services/workplace.py`.
+  `WorkplaceFilter` em `app/services/workplace.py`; `Settings` em `app/config/settings.py`; `log_start` em
+  `app/main.py`.
 - **Exceptions:** o `/vagas` lista qualquer nota (BR-015). A vaga com o currículo já pronto, que só espera um canal, não
   tem a página aberta de novo: pode sair encerrada.
 

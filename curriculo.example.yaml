@@ -29,7 +29,7 @@ idioma: pt
 idiomas: [Português (nativo), Inglês (B1)]
 perfil_busca:
   niveis: [Júnior, Pleno]
-  modelos_trabalho: [Remoto, Híbrido]
+  modelos_trabalho: [Remoto, Híbrido]  # does not filter jobs: the WORKPLACE_* variables do
 resumo: Desenvolvedora full stack com foco em APIs Python e interfaces React.
 
 experiencias:

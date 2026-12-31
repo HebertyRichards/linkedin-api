@@ -10,7 +10,7 @@ from app.channels.factory import build_channels
 from app.channels.telegram import TelegramInbox
 from app.config.logging_config import setup_logging
 from app.config.settings import Settings, get_settings
-from app.schemas.resume import Profile
+from app.schemas.resume import Profile, Resume
 from app.services.ai import build_ai
 from app.services.commands import Commands
 from app.services.daily_report import build_report
@@ -35,21 +35,27 @@ def _stop_on_signals(stop: asyncio.Event) -> None:
             loop.add_signal_handler(sig, stop.set)
 
 
-def _log_start(settings: Settings, sources: list[JobSource]) -> None:
+def log_start(settings: Settings, sources: list[JobSource], resume: Resume) -> None:
     logger.info(
         "Watching %d search(es) on %s in '%s' every ~%ds, 7-day digest at boot and every %dh; "
-        "channels: %s; state: %s; score: %s; admin email: %s",
+        "workplaces: %s; channels: %s; state: %s; score: %s; admin email: %s",
         len(settings.searches),
         ", ".join(source.name for source in sources),
         settings.job_location,
         settings.poll_interval_seconds,
         DIGEST_EVERY // timedelta(hours=1),
+        settings.workplaces,
         " -> ".join(settings.channels),
         "file" if settings.state_file else "memory only",
         f"{settings.llm_model} (resume: {settings.llm_tailor_model})"
         + (f", fallback {settings.llm_fallback_model}" if settings.llm_fallback_enabled else ""),
         mask_email(settings.admin_email_to) if settings.admin_email_to else "off",
     )
+    if resume.perfil_busca.wants_onsite and not settings.workplace_onsite_in:
+        logger.warning(
+            "The resume asks for on-site jobs, but WORKPLACE_ONSITE_IN is empty: every on-site job is dropped and "
+            "marked as seen. Set it to the wanted states, such as WORKPLACE_ONSITE_IN=SP"
+        )
 
 
 async def run(settings: Settings, profile: Profile) -> None:
@@ -80,7 +86,7 @@ async def run(settings: Settings, profile: Profile) -> None:
             workplaces=settings.workplaces,
             heartbeat=watchdog.beat,
         )
-        _log_start(settings, sources)
+        log_start(settings, sources, profile.resume)
         watchdog.start()
         side_tasks: list[asyncio.Task[None]] = []
         if "telegram" in settings.channels:

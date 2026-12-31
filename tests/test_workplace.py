@@ -59,3 +59,9 @@ def test_the_default_keeps_on_site_jobs_out() -> None:
     default = WorkplaceFilter()
     assert default.accepts("remote", "Brazil") and default.accepts("hybrid", "Brazil")
     assert not default.accepts("onsite", "São Paulo, SP")
+
+
+def test_the_filter_says_what_it_accepts() -> None:
+    assert str(WorkplaceFilter()) == "remote: yes, hybrid: BR, on-site: never"
+    states = WorkplaceFilter(remote=False, hybrid_in=frozenset(), onsite_in=frozenset({"SP", "RJ"}))
+    assert str(states) == "remote: never, hybrid: never, on-site: RJ+SP"

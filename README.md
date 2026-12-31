@@ -81,7 +81,8 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   página que falha 3 vezes sem ser bloqueio é deixada de lado, e também a vaga em que a IA responde 3 vezes com uma nota
   inválida).
 - **Você escolhe o modelo de trabalho.** Por padrão saem vagas remotas de qualquer lugar e híbridas em qualquer lugar do
-  Brasil, e nenhuma presencial. As variáveis `WORKPLACE_*` mudam isso por estado.
+  Brasil. Para as presenciais não há padrão: você diz em `WORKPLACE_ONSITE_IN` onde aceita. Veja
+  [Trabalho presencial](#trabalho-presencial).
 - **Toda vaga enviada leva um currículo ajustado a ela,** em PDF anexado ao email, com uma prévia no aviso (resumo,
   principais destaques, projetos). A IA só escolhe e ordena o que o YAML do currículo já tem e reescreve o resumo; o
   código confere cada escolha e descarta um resumo que cite tecnologia ou senioridade que o currículo não tem. O
@@ -125,7 +126,7 @@ nunca mostra os valores.
 | `JOB_LOCATION` | sim | — | Nome em **inglês**, como o LinkedIn escreve: `Brazil`, `São Paulo`. `Brasil` é ignorado pelo LinkedIn e devolve vagas dos EUA. Na Gupy, na Sólides e no InfoJobs ficam só as vagas cuja cidade, estado ou país é o informado (a Gupy tem vagas fora do Brasil também). Remotar, Himalayas e Workable ignoram este valor: são fixos no Brasil |
 | `WORKPLACE_REMOTE` | não | `true` | `true` aceita vaga remota, de qualquer lugar |
 | `WORKPLACE_HYBRID_IN` | não | `BR` | Onde aceitar vaga híbrida: siglas dos estados separadas por vírgula (`SP,RJ`), `BR` para qualquer lugar do Brasil ou vazio para nunca |
-| `WORKPLACE_ONSITE_IN` | não | vazio (nunca) | O mesmo para vaga presencial. Vaga híbrida ou presencial cujo estado não dá para ler é descartada; vaga em que a IA não achou o modelo de trabalho passa. Pelo menos um dos três modelos precisa ser aceito, senão o boot para |
+| `WORKPLACE_ONSITE_IN` | sim (pode ser vazia) | — | O mesmo para vaga presencial: `SP`, `SP,RJ`, `BR`, ou vazia (`WORKPLACE_ONSITE_IN=`) para nunca. Sem ela o worker não sobe. Veja [Trabalho presencial](#trabalho-presencial). Vaga híbrida ou presencial cujo estado não dá para ler é descartada; vaga em que a IA não achou o modelo de trabalho passa. Pelo menos um dos três modelos precisa ser aceito, senão o boot para |
 | `SOURCE_LINKEDIN`, `SOURCE_GUPY`, `SOURCE_REMOTAR`, `SOURCE_HIMALAYAS`, `SOURCE_WORKABLE`, `SOURCE_SOLIDES`, `SOURCE_INFOJOBS` | não | `true` | Uma por plataforma: sem a variável, ela é lida; `false` desliga. Veja [Escolher as plataformas](#escolher-as-plataformas) |
 | `RESEND_API_KEY` | email | — | Chave de API do Resend |
 | `EMAIL_TO` | email | — | Quem recebe o email |
@@ -206,6 +207,24 @@ vinda de `TELEGRAM_CHAT_ID`; qualquer outra conversa é ignorada. Num grupo, tod
 enviado com o worker desligado é descartado. Duas instâncias lendo o mesmo robô (durante um deploy) recebem um 409 por
 um momento; o worker espera 30 s e lê de novo. Se o token vazar, mande `/revoke` ao @BotFather e configure o novo.
 
+### Trabalho presencial
+
+Em programação, vaga presencial costuma ser exceção; em enfermagem, transporte ou loja, é quase a regra. Por isso
+`WORKPLACE_ONSITE_IN` é obrigatória, e o worker não escolhe por você:
+
+| O que você quer | Preencha |
+|---|---|
+| Presencial só no estado de São Paulo | `WORKPLACE_ONSITE_IN=SP` |
+| Presencial em mais de um estado | `WORKPLACE_ONSITE_IN=SP,RJ` |
+| Presencial em qualquer lugar do Brasil | `WORKPLACE_ONSITE_IN=BR` |
+| Nunca presencial | `WORKPLACE_ONSITE_IN=` |
+
+- **Preencha antes de rodar.** A vaga recusada é marcada como vista: com `STATE_FILE`, mudar a variável depois não a traz
+  de volta.
+- **O `modelos_trabalho` do currículo não filtra vaga.** Se ele diz "Presencial" e a variável está vazia, um aviso sai no
+  log do boot.
+- **Confira no log:** a linha `Watching ...`, no boot, mostra o que é aceito (`remote: yes, hybrid: BR, on-site: SP`).
+
 ### Escolher as plataformas
 
 As seis plataformas vêm ligadas. Para desligar uma, crie a variável dela com `false` (por exemplo `SOURCE_REMOTAR=false`)
@@ -274,9 +293,9 @@ O Railway é opcional: o worker roda em qualquer máquina com **Python 3.13 ou m
 ela estiver ligada. Todos os canais funcionam local: email e Telegram só chamam as APIs deles, e o WhatsApp precisa de
 um servidor da Evolution seu (Docker em `http://localhost` é aceito).
 
-O `.env` mínimo: `JOB_KEYWORDS`, `JOB_LOCATION`, `LLM_API_KEY`, `RESUME_FILE` e **um** canal completo. O Telegram é o
-mais rápido de configurar (grátis, sem domínio). Coloque também `STATE_FILE=seen.json` (fora do Git) para um reinício
-não esquecer as vagas já vistas.
+O `.env` mínimo: `JOB_KEYWORDS`, `JOB_LOCATION`, `WORKPLACE_ONSITE_IN`, `LLM_API_KEY`, `RESUME_FILE` e **um** canal
+completo. O Telegram é o mais rápido de configurar (grátis, sem domínio). Coloque também `STATE_FILE=seen.json` (fora do
+Git) para um reinício não esquecer as vagas já vistas.
 
 1. Crie o seu currículo a partir do exemplo, com os seus dados (outros jeitos: [O currículo](#o-currículo)):
 

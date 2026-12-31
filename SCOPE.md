@@ -70,11 +70,11 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
 
 - **Boot**
   - Sem um canal completo, ou sem `LLM_API_KEY` e currículo, o worker encerra com erro listando só nomes de variáveis.
+  - Sem `WORKPLACE_ONSITE_IN` (vazia vale, e é nunca), o worker encerra com erro dizendo como preencher.
   - O primeiro ciclo de cada busca não envia nada (baseline).
   - O resumo sai no boot, antes do primeiro ciclo, e a vaga que ele não tratou continua valendo para os próximos.
 - **Nota e envio**
-  - Vaga abaixo de 50, fora do modelo de trabalho escolhido (presencial, por padrão) ou encerrada não chega em canal
-    nenhum.
+  - Vaga abaixo de 50, fora do modelo de trabalho escolhido ou encerrada não chega em canal nenhum.
   - Vaga 50+ chega com as duas notas e com o currículo ajustado (o texto dos campos, numa vaga da
     Gupy, da Sólides ou do InfoJobs, com o nome do site na mensagem). Se o ajuste falhar, chega com o currículo padrão e
     o aviso da falha.

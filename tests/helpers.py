@@ -49,6 +49,7 @@ def make_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "job_keywords": "python",
         "job_location": "Brazil",
+        "workplace_onsite_in": "",
         "resend_api_key": "re_test_key",
         "email_to": "me@example.com",
         "llm_api_key": "gsk_test_key",
