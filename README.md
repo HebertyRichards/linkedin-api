@@ -277,6 +277,10 @@ impresso no PDF e nunca vai para a IA. `idioma` declara em que língua o YAML es
 PDF só imprime Latin-1: um currículo com caractere fora disso para o boot. Um currículo com erro para o boot com o nome
 do campo, nunca com o conteúdo.
 
+`projetos`, `formacao` e `idiomas` são opcionais: sem a seção, nada do que é enviado a menciona, e o log do boot diz quais
+estão vazias. Um nome quase certo (`formação`, `projeto`) para o boot e diz como corrigir. A nota também as lê: sem
+`idiomas`, uma vaga que exige inglês conta isso como falta.
+
 Há três jeitos de entregar o currículo ao worker. Use só um: `RESUME_FILE` e `RESUME_YAML` juntas param o boot.
 
 | Jeito | O que preencher | Melhor para |

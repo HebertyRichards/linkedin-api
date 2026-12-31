@@ -127,6 +127,19 @@ def test_the_boot_says_the_workplaces_and_warns_when_the_resume_wants_on_site_jo
     assert all("WORKPLACE_ONSITE_IN" in warning for warning in warnings)
 
 
+def test_the_boot_names_the_empty_sections_without_counting_a_failure(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="app")
+
+    log_start(make_settings(), [], parse_resume(RESUME_YAML))
+    assert not lines(caplog, "The resume has no")
+
+    # A section under another name is dropped like any unknown key: this line is the only sign of it.
+    log_start(make_settings(), [], parse_resume(RESUME_YAML.replace("formacao:", "educacao:")))
+    [line] = lines(caplog, "The resume has no")
+    assert "no formacao:" in line and "Estatística" not in line
+    assert all(record.levelno == logging.INFO for record in caplog.records)  # a warning goes to the daily report
+
+
 # --- the state file ---
 
 

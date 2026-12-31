@@ -217,7 +217,8 @@ def render_pdf(
             pdf.bullet(item.texto)
         pdf.ln(1)
 
-    pdf.heading(labels["projetos"])
+    if resume.projetos:
+        pdf.heading(labels["projetos"])
     for project in resume.projetos:
         pdf.line_text(project.nome, style="B")
         if project.tecnologias:
@@ -226,7 +227,8 @@ def render_pdf(
             pdf.bullet(item.texto)
         pdf.ln(1)
 
-    pdf.heading(labels["formacao"])
+    if education:
+        pdf.heading(labels["formacao"])
     for course in education:
         pdf.line_text(f"{course.curso} - {course.instituicao} | {course.periodo} ({course.status})")
 

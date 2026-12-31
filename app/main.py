@@ -53,6 +53,11 @@ def log_start(settings: Settings, sources: list[JobSource], resume: Resume) -> N
         + (f", fallback {settings.llm_fallback_model}" if settings.llm_fallback_enabled else ""),
         mask_email(settings.admin_email_to) if settings.admin_email_to else "off",
     )
+    if resume.empty_sections:
+        logger.info(
+            "The resume has no %s: left out of what is sent. If it should have, check the name of the section",
+            ", ".join(resume.empty_sections),
+        )
     if resume.perfil_busca.wants_onsite and not settings.workplace_onsite_in:
         logger.warning(
             "The resume asks for on-site jobs, but WORKPLACE_ONSITE_IN is empty: every on-site job is dropped and "
