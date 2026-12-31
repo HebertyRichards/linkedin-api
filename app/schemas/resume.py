@@ -162,6 +162,12 @@ class TailoredResume(_Model):
     habilidades: list[str]
 
 
+class VersionedSkills(_Model):
+    """The LLM's answer on which skills have a version number. Untrusted: only the names the resume has count."""
+
+    versioned: tuple[str, ...]
+
+
 def read_resume_file(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")

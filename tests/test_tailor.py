@@ -29,7 +29,7 @@ from app.services.tailor import (
     safe_summary,
     unfaithful,
 )
-from tests.helpers import DETAILS, RESUME_YAML, assessment, build_chat, job
+from tests.helpers import DETAILS, RESUME_YAML, assessment, build_chat, job, knowing_versions
 
 TODAY = date(2026, 11, 12)
 LLM = {"llm_api_key": "gsk_test_key", "resume_file": "curriculo.yaml"}
@@ -565,7 +565,7 @@ async def test_a_job_that_fits_in_other_words_is_tailored_and_its_second_score_n
     details = DETAILS.model_copy(update={"description": "Acompanhar vendas por dia."})
 
     async with (
-        httpx.AsyncClient(transport=httpx.MockTransport(lambda _: scores.pop(0))) as scoring,
+        httpx.AsyncClient(transport=httpx.MockTransport(knowing_versions(lambda _: scores.pop(0)))) as scoring,
         httpx.AsyncClient(transport=httpx.MockTransport(lambda _: tailoring)) as tailoring_client,
     ):
         assessor = JobAssessor(build_chat(scoring, model="m", retry_base_delay=0), resume, today=lambda: TODAY)
