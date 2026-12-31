@@ -7,7 +7,7 @@ from pydantic import SecretStr
 from app.channels.base import Attachment, Message
 from app.config.settings import Channel, Settings
 from app.errors import SourceUnavailableError, UnusableReplyError
-from app.schemas.job import Assessment, Job, JobDetails, Source, Workplace
+from app.schemas.job import Assessment, Job, JobDetails, PendingCause, Source, Workplace
 from app.schemas.resume import TailoredResume
 from app.services.dispatcher import Dispatcher
 from app.services.llm import ChatClient
@@ -151,11 +151,13 @@ class FakeSource:
         self._results = results
         self.details = details
         self.calls = 0
+        self.requests = 0
         self.windows: list[int | None] = []
         self.detail_calls: list[str] = []
 
     async def fetch_details(self, job: Job) -> JobDetails:
         self.detail_calls.append(job.key)
+        self.requests += 1
         if isinstance(self.details, SourceUnavailableError):
             raise self.details
         return self.details
@@ -163,6 +165,7 @@ class FakeSource:
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         result = self._results[min(self.calls, len(self._results) - 1)]
         self.calls += 1
+        self.requests += 1
         self.windows.append(window_seconds)
         if isinstance(result, SourceUnavailableError):
             raise result
@@ -182,11 +185,15 @@ class FakeAssessor:
         self._cache = cache or {}
         self._default = default
         self.down = False  # True: every model is known to be down (public: a test may change it)
+        self.cause = PendingCause.ai_error  # what `failure` answers (public: a test may change it)
         self.unusable: set[str] = set()  # job keys whose reply is not the JSON asked (public: a test may change it)
         self.calls: list[str] = []
 
     def available(self) -> bool:
         return not self.down
+
+    def failure(self) -> PendingCause:
+        return self.cause
 
     def cached(self, job: Job) -> Assessment | None:
         return self._cache.get(job.key)

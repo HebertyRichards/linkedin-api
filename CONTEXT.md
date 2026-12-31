@@ -406,7 +406,7 @@ Números que o código segue; mudar um deles é mudar uma regra.
 
 | Dependência | Breaker abre após | Fica aberto | Observação |
 |---|---|---|---|
-| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 429 ou 999 abre na hora; respeita `Retry-After` |
+| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 429 ou 999 abre na hora; respeita `Retry-After`, em segundos ou em data, até o limite de 60 min |
 | Gupy, Remotar, Himalayas, Workable, Sólides | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
 | IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado; JSON inválido do modelo (200 ou 400) não é falha; erro do provedor dentro de um 200 é |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |

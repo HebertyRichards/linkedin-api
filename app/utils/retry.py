@@ -1,6 +1,9 @@
 import asyncio
+import math
 import random
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 from app.errors import RetryableError
 
@@ -8,10 +11,18 @@ MAX_DELAY_SECONDS = 30.0
 
 
 def parse_retry_after(value: str | None) -> float | None:
-    """Seconds from a Retry-After header. Only the delta-seconds form; an HTTP date is ignored."""
-    if value and value.strip().isdigit():
-        return float(value.strip())
-    return None
+    """Seconds from a Retry-After header: a number, or an HTTP date as the whole seconds left until it (0 when it
+    passed; without a time zone it is UTC). None: no header, or neither of the two."""
+    text = (value or "").strip()
+    if text.isdecimal():
+        return float(text)
+    try:
+        at = parsedate_to_datetime(text)
+    except (ValueError, OverflowError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return float(max(0, math.ceil((at - datetime.now(UTC)).total_seconds())))
 
 
 def backoff(attempt: int, base: float, retry_after: float | None = None, max_delay: float = MAX_DELAY_SECONDS) -> float:

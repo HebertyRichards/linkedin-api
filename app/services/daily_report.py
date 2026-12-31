@@ -112,7 +112,7 @@ def build_report(settings: Settings, client: httpx.AsyncClient) -> DailyReport |
     return DailyReport(
         stats,
         EmailNotifier(client, settings, recipient=settings.admin_email_to),
-        service=settings.railway_service_name,
+        service=settings.service_name,
         destinations={name: addresses[name] for name in settings.channels},
         sources=settings.sources,
     )

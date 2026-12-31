@@ -346,7 +346,7 @@ def test_request_urls_stay_out_of_the_logs_even_at_debug() -> None:
     root = logging.getLogger()
     saved = root.level, root.handlers[:], {name: logging.getLogger(name).level for name in ("httpx", "httpcore")}
     try:
-        setup_logging("DEBUG", json_logs=True)
+        setup_logging("DEBUG", json_logs=True, service="alerts")
         # The Telegram token travels in the URL, and httpx logs each URL at INFO.
         assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
         assert logging.getLogger("httpcore").getEffectiveLevel() >= logging.WARNING

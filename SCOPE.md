@@ -110,6 +110,9 @@ Valem para qualquer mudança: o que já está aqui continua verdadeiro depois de
   - Com `STATE_FILE`, um deploy no meio do dia não zera a contagem.
 - **Segredos e dados**
   - Nenhum valor de segredo aparece em log, nem o token do Telegram nos erros.
+  - Pelo log dá para saber o serviço, as vagas entregues e as pendentes (`fonte:id`, com a causa), a fonte que caiu e onde
+    um bloqueio veio. Título e empresa não aparecem, fora o id do Himalayas, que os contém.
+  - Com `STATE_FILE` e sem o arquivo, há um aviso no boot; sem `STATE_FILE`, nenhum.
   - O estado gravado contém só ids e datas; o do relatório, as vagas enviadas do dia (sem
     currículo), apagadas depois do envio, e linhas de log mascaradas.
 

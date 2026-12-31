@@ -8,6 +8,7 @@ from pydantic import BaseModel, SecretStr, ValidationError
 
 from app.config.settings import Settings
 from app.errors import RetryableError, UnusableReplyError
+from app.schemas.job import PendingCause
 from app.utils.circuit_breaker import CircuitBreaker
 from app.utils.mask import redact
 from app.utils.retry import parse_retry_after, retrying
@@ -33,6 +34,7 @@ class ChatModel(Protocol):
     """What the assessor and the tailor need from an LLM."""
 
     model: str
+    failure: PendingCause  # why the last `complete` without an answer had none; it means nothing before one
 
     def available(self) -> bool:
         """False while every model is known to be down (open breaker): asking now would give None."""
@@ -91,6 +93,7 @@ class ChatClient:
         host = urlsplit(url).hostname
         self._low_effort = host == _GEMINI_HOST or ("gpt-oss" in model and host == "api.groq.com")
         self.model = model
+        self.failure: PendingCause = PendingCause.ai_error
         self._retry_base_delay = retry_base_delay
         self._breaker = CircuitBreaker(
             failure_threshold=3, recovery_timeout=60.0, max_recovery_timeout=3600.0, name=f"llm {model}"
@@ -116,6 +119,7 @@ class ChatClient:
             raise self._unusable("invalid JSON (status 400)")  # never the body: it can carry resume text
         message = _message(response)
         if message is None:
+            self.failure = PendingCause.ai_error
             self._breaker.record_failure()
             logger.warning("LLM %s unavailable: provider error inside a 200", self.model)
             return None
@@ -153,6 +157,7 @@ class ChatClient:
             return None
         if response.is_error and not _is_invalid_json(response):
             # 4xx: wrong key, model or request. Configuration, so it would fail for every job.
+            self.failure = PendingCause.ai_error
             self._breaker.record_failure()
             logger.error("LLM %s refused: status %d: %s", self.model, response.status_code, redact(response.text[:300]))
             return None
@@ -175,8 +180,10 @@ class ChatClient:
                 timeout=_TIMEOUT_SECONDS,
             )
         except httpx.HTTPError as e:
+            self.failure = PendingCause.ai_error
             raise RetryableError(f"network error: {type(e).__name__}") from e
         if response.status_code == 429 or response.status_code >= 500:
+            self.failure = PendingCause.ai_quota if response.status_code == 429 else PendingCause.ai_error
             retry_after = parse_retry_after(response.headers.get("retry-after"))
             if response.status_code == 429 and retry_after is not None and retry_after > _MINUTE_WINDOW_SECONDS:
                 return response  # a quota window, not a blip: complete() opens the breaker instead
@@ -192,6 +199,7 @@ class FallbackChat:
         self._primary = primary
         self._fallback = fallback
         self.model = primary.model
+        self.failure: PendingCause = primary.failure
 
     def available(self) -> bool:
         return self._primary.available() or self._fallback.available()
@@ -208,12 +216,16 @@ class FallbackChat:
             reply, primary_answered = None, True
         if reply is not None:
             return reply
+        if not primary_answered:
+            self.failure = self._primary.failure
         try:
             reply = await self._fallback.complete(system, user, response_format, schema)
         except UnusableReplyError:
             if primary_answered:
                 raise
             return None
+        if reply is None and primary_answered:
+            self.failure = self._fallback.failure
         if reply is not None:
             logger.info("LLM %s gave no usable answer: %s answered instead", self._primary.model, self._fallback.model)
         return reply

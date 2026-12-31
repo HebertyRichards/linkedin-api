@@ -75,8 +75,8 @@ tests/
 - **The dispatcher** only orders the channels.
 - **The watcher** only decides what is new and what is marked as seen. A job is marked **only after**
   a channel accepted it.
-- **New source:** a class with the `JobSource` shape (`name`, `pages_need_requests`, `fetch_recent`,
-  `fetch_details`), added to `build_sources` (`sources/factory.py`); its name and id shape go in `Source`,
+- **New source:** a class with the `JobSource` shape (`name`, `pages_need_requests`, `requests`,
+  `fetch_recent`, `fetch_details`), added to `build_sources` (`sources/factory.py`); its name and id shape go in `Source`,
   `SOURCE_LABELS` and `_ID_SHAPES` (`schemas/job.py`), and its on/off variable in `Settings` (`source_<name>` and
   `sources`, BR-025). A search that already brings the description (no OR/NOT)
   subclasses `TermSearchSource` (`sources/base.py`) and writes only `_fetch_term` and `_read`.

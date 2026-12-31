@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 import httpx
 from pydantic import ValidationError
 
-from app.errors import CircuitOpenError, SourceUnavailableError
+from app.errors import CircuitOpenError, SourceBlockedError, SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.utils.circuit_breaker import CircuitBreaker
 from app.utils.retry import parse_retry_after
@@ -188,6 +188,7 @@ class LinkedInGuestSource:
         self._breaker = CircuitBreaker(
             failure_threshold=3, recovery_timeout=300.0, max_recovery_timeout=3600.0, name="linkedin"
         )
+        self.requests = 0
 
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         # Results are not sorted by date, so the whole window is read instead of only the first page.
@@ -209,6 +210,7 @@ class LinkedInGuestSource:
         stop the search itself. An open circuit counts as a block, so the caller holds the job."""
         if not self._breaker.allow():
             raise CircuitOpenError
+        self.requests += 1
         try:
             response = await self._client.get(DETAIL_URL.format(id=job.id), headers=_HEADERS, timeout=_TIMEOUT_SECONDS)
         except httpx.HTTPError as e:
@@ -216,7 +218,7 @@ class LinkedInGuestSource:
         if response.status_code in _BLOCKED_STATUS:
             retry_after = parse_retry_after(response.headers.get("retry-after"))
             self._breaker.trip(retry_after)
-            raise SourceUnavailableError(f"blocked ({response.status_code})", blocked=True, retry_after=retry_after)
+            raise SourceBlockedError(response.status_code, retry_after)
         if response.status_code == 404:
             return _REMOVED
         if response.status_code != 200:
@@ -229,6 +231,7 @@ class LinkedInGuestSource:
         params = {"keywords": keywords, "location": location, "start": str(start)}
         if window_seconds is not None:
             params["f_TPR"] = f"r{window_seconds}"
+        self.requests += 1
         try:
             response = await self._client.get(SEARCH_URL, params=params, headers=_HEADERS, timeout=_TIMEOUT_SECONDS)
         except httpx.HTTPError as e:
@@ -238,7 +241,7 @@ class LinkedInGuestSource:
         if response.status_code in _BLOCKED_STATUS:
             retry_after = parse_retry_after(response.headers.get("retry-after"))
             self._breaker.trip(retry_after)
-            raise SourceUnavailableError(f"blocked ({response.status_code})", blocked=True, retry_after=retry_after)
+            raise SourceBlockedError(response.status_code, retry_after)
         if start and response.status_code == 400:
             # Asking past the last page.
             return [], 0

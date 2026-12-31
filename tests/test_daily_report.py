@@ -385,7 +385,7 @@ async def test_a_higher_log_level_hides_the_warnings_but_still_counts_them(
     root = logging.getLogger()
     handlers, level = list(root.handlers), root.level
     try:
-        setup_logging("ERROR", json_logs=False)
+        setup_logging("ERROR", json_logs=False, service="alerts")
         async with httpx.AsyncClient() as client:
             report = build_report(make_settings(admin_email_to="owner@example.com"), client)
         logger.warning("hidden")

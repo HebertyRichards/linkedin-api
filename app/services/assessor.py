@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Protocol
 
-from app.schemas.job import SOURCE_LABELS, Assessment, Job, JobDetails
+from app.schemas.job import SOURCE_LABELS, Assessment, Job, JobDetails, PendingCause
 from app.schemas.resume import Resume, SearchProfile
 from app.services.llm import ChatModel
 from app.utils.place import plain
@@ -167,6 +167,9 @@ class JobAssessor:
     def available(self) -> bool:
         return self._chat.available()
 
+    def failure(self) -> PendingCause:
+        return self._chat.failure
+
     def cached(self, job: Job) -> Assessment | None:
         return self._cache.get(job.key)
 
@@ -209,6 +212,10 @@ class JobAssessor:
 class Assessor(Protocol):
     def available(self) -> bool:
         """False while every model is known to be down: no job page is worth opening for a score."""
+        ...
+
+    def failure(self) -> PendingCause:
+        """Why the last job without a score had none, for the log."""
         ...
 
     def cached(self, job: Job) -> Assessment | None:

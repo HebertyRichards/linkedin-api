@@ -8,7 +8,7 @@ from typing import Protocol
 
 import httpx
 
-from app.errors import CircuitOpenError, SourceUnavailableError
+from app.errors import CircuitOpenError, SourceBlockedError, SourceUnavailableError
 from app.schemas.job import Job, JobDetails, Source
 from app.utils.circuit_breaker import CircuitBreaker
 from app.utils.retry import parse_retry_after
@@ -31,6 +31,7 @@ class JobSource(Protocol):
     name: Source  # part of each search's baseline id, and the name in logs and in the source-down alert
     # True when fetch_details asks the network: the watcher then spaces that source's job pages.
     pages_need_requests: bool
+    requests: int  # sent since the boot, searches and job pages: the log tells which one of a read failed
 
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         """Jobs posted in the last `window_seconds` for one search (None: any date).
@@ -96,6 +97,7 @@ class TermSearchSource(ABC):
             failure_threshold=3, recovery_timeout=300.0, max_recovery_timeout=3600.0, name=self.name
         )
         self._details = DetailsCache()
+        self.requests = 0
 
     @abstractmethod
     async def _fetch_term(self, term: str, window_seconds: int | None) -> list[object]:
@@ -152,6 +154,7 @@ class TermSearchSource(ABC):
 
     async def _answer(self, request: Awaitable[httpx.Response]) -> httpx.Response:
         """Any answer but a block. No answer, or a block, feeds the breaker and raises SourceUnavailableError."""
+        self.requests += 1
         try:
             response = await request
         except httpx.HTTPError as e:
@@ -160,7 +163,7 @@ class TermSearchSource(ABC):
         if response.status_code in _BLOCKED_STATUS:
             retry_after = parse_retry_after(response.headers.get("retry-after"))
             self._breaker.trip(retry_after)
-            raise SourceUnavailableError(f"blocked ({response.status_code})", blocked=True, retry_after=retry_after)
+            raise SourceBlockedError(response.status_code, retry_after)
         return response
 
     def _ok(self, response: httpx.Response) -> httpx.Response:

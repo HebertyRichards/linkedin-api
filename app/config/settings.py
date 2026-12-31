@@ -3,7 +3,7 @@ from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.schemas.job import Source
@@ -12,6 +12,7 @@ from app.services.workplace import ANYWHERE, STATES, WorkplaceFilter
 Channel = Literal["email", "whatsapp", "telegram"]
 
 MAX_SEARCHES = 3
+DEFAULT_SERVICE_NAME = "linkedin-api"
 # A number with country and area code (5511999999999), or a WhatsApp JID (contact or group).
 _WHATSAPP_TO = re.compile(r"^\d{10,15}$|^\d{10,15}@s\.whatsapp\.net$|^[\d-]+@g\.us$")
 # A private chat (positive) or a group (negative). A public @channel name is refused: alerts go to the author only.
@@ -69,7 +70,11 @@ class Settings(BaseSettings):
     # Who runs the worker: gets the daily report (BR-023) and the source-down alerts (BR-020). Empty: no report,
     # and the alerts go by the channels of the jobs.
     admin_email_to: str = Field(default="")
-    railway_service_name: str = Field(default="linkedin-api")  # set by Railway; tells two workers apart
+    # Tells two workers apart, in the log, the alerts and the report. SERVICE_NAME works on any host; without it, the
+    # name Railway fills in by itself.
+    service_name: str = Field(
+        default=DEFAULT_SERVICE_NAME, validation_alias=AliasChoices("service_name", "railway_service_name")
+    )
 
     notify_primary: Channel = Field(default="whatsapp")
 
@@ -95,6 +100,11 @@ class Settings(BaseSettings):
     def _strip_secret(cls, v: object) -> object:
         # Values pasted from a dashboard often carry a stray space or newline.
         return "".join(v.split()) if isinstance(v, str) else v
+
+    @field_validator("service_name")
+    @classmethod
+    def _service(cls, v: str) -> str:
+        return v.strip() or DEFAULT_SERVICE_NAME
 
     @field_validator("job_keywords")
     @classmethod
