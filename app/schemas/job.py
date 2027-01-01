@@ -145,6 +145,9 @@ class Assessment(BaseModel):
     reasons: str = Field(max_length=MAX_TEXT)
     gaps: tuple[str, ...] = Field(default=(), max_length=MAX_GAPS)
     english_above_resume: bool = False  # the job requires English above the resume's level
+    missing_registration: str = (
+        ""  # a registration or licence the job requires and the resume lacks, as the job says it
+    )
     language: str | None = None  # ISO 639-1 code of the posting's language; None when unreadable
     evidence: tuple[Evidence, ...] = ()
 
@@ -152,6 +155,11 @@ class Assessment(BaseModel):
     @classmethod
     def _single_line(cls, v: object) -> object:
         return clip(v, MAX_TEXT) if isinstance(v, str) else v
+
+    @field_validator("missing_registration", mode="before")
+    @classmethod
+    def _readable(cls, v: object) -> object:
+        return clip(v, MAX_TEXT) if isinstance(v, str) else ""  # unreadable: it only limits nothing
 
     @field_validator("language", mode="before")
     @classmethod

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.utils.place import plain
 
@@ -64,6 +64,27 @@ class Education(_Model):
     status: str
 
 
+class RegistrationName(_Model):
+    """A professional registration, licence or legally required training, without its number."""
+
+    nome: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_alone(cls, v: object) -> object:
+        return {"nome": v} if isinstance(v, str) else v  # `- CNH E`
+
+
+class Registration(RegistrationName):
+    """The same item with its number, for what is printed."""
+
+    numero: str = ""
+
+    @property
+    def text(self) -> str:
+        return f"{self.nome}: {self.numero}" if self.numero else self.nome
+
+
 class SearchProfile(_Model):
     niveis: list[str]
     modelos_trabalho: list[str]
@@ -86,6 +107,7 @@ class Resume(_Model):
     experiencias: list[Experience]
     projetos: list[Project] = []
     formacao: list[Education] = []
+    registros: tuple[RegistrationName, ...] = ()  # the numbers stay in Contact
     habilidades: dict[str, list[str]]
     habilidades_sob_demanda: list[str] = []
 
@@ -94,7 +116,7 @@ class Resume(_Model):
     def _lower(cls, v: object) -> object:
         return v.strip().lower() if isinstance(v, str) else v
 
-    @field_validator("idiomas", "projetos", "formacao", mode="before")
+    @field_validator("idiomas", "projetos", "formacao", "registros", mode="before")
     @classmethod
     def _blank_is_empty(cls, v: object) -> object:
         return [] if v is None else v  # `projetos:` with nothing after it
@@ -111,6 +133,7 @@ class Resume(_Model):
             f"Resume language: {self.idioma}",
             f"Sought levels: {', '.join(self.perfil_busca.niveis)}",
             f"Languages: {', '.join(self.idiomas)}",
+            *([f"Registrations: {'; '.join(item.nome for item in self.registros)}"] if self.registros else []),
             f"Summary: {self.resumo}",
             "Experience:",
         ]
@@ -129,9 +152,7 @@ class Resume(_Model):
         return "\n".join(lines)
 
 
-class Contact(_Model):
-    """Printed on the PDF only. Kept apart from Resume so no prompt can include it."""
-
+class _ContactFields(_Model):
     nome: str
     telefone: str = ""
     email: str = ""
@@ -141,8 +162,24 @@ class Contact(_Model):
     cidade: str = ""
 
 
+class Contact(_ContactFields):
+    """Printed only. Kept apart from Resume so no prompt can include it."""
+
+    registros: tuple[Registration, ...] = ()
+
+
 class _ContactBlock(_Model):
-    contato: Contact
+    contato: _ContactFields
+    registros: tuple[Registration, ...] = ()
+
+    @field_validator("registros", mode="before")
+    @classmethod
+    def _no_registration(cls, v: object) -> object:
+        return [] if v is None else v
+
+
+class _File(_ContactBlock, Resume):
+    """Every key of the YAML, only to find the ones nothing reads."""
 
 
 class Profile(NamedTuple):
@@ -200,14 +237,26 @@ def parse_resume(text: str) -> Resume:
 
 
 def parse_contact(text: str) -> Contact:
-    return _parse(_ContactBlock, _load(text)).contato
+    block = _parse(_ContactBlock, _load(text))
+    return Contact(**block.contato.model_dump(), registros=block.registros)
+
+
+def unknown_keys(text: str) -> list[str]:
+    """The dotted path of every key that is dropped, never its value."""
+    try:
+        _File.model_validate(_load(text), extra="forbid")
+    except ValidationError as e:
+        # "invalid_key": one that is not text, such as a year.
+        return [_path(err["loc"]) for err in e.errors() if err["type"] in ("extra_forbidden", "invalid_key")]
+    return []
 
 
 def _misspelt_sections(resume: Resume, data: object) -> list[str]:
     """The empty sections that an unknown key almost names ("formação", "projeto"): that key is dropped in silence."""
     unknown = [plain(str(key)) for key in data if key not in Resume.model_fields] if isinstance(data, dict) else []
     # 0.9 is about one letter off: "informacao" is another word.
-    return [section for section in resume.empty_sections if get_close_matches(section, unknown, cutoff=0.9)]
+    empty = [*resume.empty_sections, *([] if resume.registros else ["registros"])]
+    return [section for section in empty if get_close_matches(section, unknown, cutoff=0.9)]
 
 
 def _load(text: str) -> object:
@@ -218,9 +267,13 @@ def _load(text: str) -> object:
     return data
 
 
+def _path(loc: tuple[int | str, ...]) -> str:
+    return ".".join(map(str, loc))
+
+
 def _parse[M: _Model](model: type[M], data: object) -> M:
     try:
         return model.model_validate(data)
     except ValidationError as e:
-        fields = ", ".join(".".join(str(p) for p in err["loc"]) for err in e.errors())
+        fields = ", ".join(_path(err["loc"]) for err in e.errors())
         raise RuntimeError(f"the resume is missing or has invalid fields: {fields}") from None

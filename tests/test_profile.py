@@ -67,7 +67,7 @@ def test_a_misspelt_optional_section_stops_the_worker(section: str, written: str
 
 def test_an_unknown_section_with_another_name_does_not_stop_the_worker() -> None:
     bare = {key: value for key, value in yaml.safe_load(RESUME_YAML).items() if key != "formacao"}
-    text = yaml.safe_dump(bare | {"informacao": "x", "registros": ["x"], 2026: "x"}, allow_unicode=True)
+    text = yaml.safe_dump(bare | {"informacao": "x", "certificados": ["x"], 2026: "x"}, allow_unicode=True)
     assert load_profile(make_settings(resume_file="", resume_yaml=text)).resume.empty_sections == ["formacao"]
 
 
