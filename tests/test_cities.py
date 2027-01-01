@@ -8,8 +8,7 @@ import httpx
 import pytest
 
 from app import main
-from app.errors import UnknownCityError
-from app.services.cities import check_cities
+from app.services.cities import UnknownCityError, check_cities
 from app.services.profile import load_profile
 from app.services.workplace import WorkplaceFilter
 from tests.helpers import RESUME_YAML, make_settings
@@ -90,6 +89,8 @@ def _offline(request: httpx.Request) -> httpx.Response:
         pytest.param(_offline, 3, id="offline"),
         pytest.param(lambda _: httpx.Response(503), 3, id="down"),
         pytest.param(lambda _: httpx.Response(429), 3, id="rate-limited"),
+        pytest.param(lambda _: httpx.Response(404), 1, id="not-found"),
+        pytest.param(lambda _: httpx.Response(302), 1, id="redirect"),
         pytest.param(lambda _: httpx.Response(200, json=[]), 1, id="empty"),
         pytest.param(lambda _: httpx.Response(200, text="<html>"), 1, id="not-json"),
         pytest.param(lambda _: httpx.Response(200, json=[{"nome": "x"}]), 1, id="another-shape"),
@@ -106,6 +107,22 @@ async def test_without_the_list_the_worker_starts_with_one_warning(
     assert len(await check({"Sto André/SP", "Niterói/RJ"}, answer)) == requests
     [record] = caplog.records
     assert record.levelno == logging.WARNING and "not checked" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (_offline, "ibge.network: ConnectError"),
+        (lambda _: httpx.Response(503), "ibge.server_error: status 503"),
+        (lambda _: httpx.Response(404), "ibge.rejected: status 404"),
+        (lambda _: httpx.Response(200, text="<html>"), "ibge.layout_changed: status 200: ValidationError"),
+    ],
+)
+async def test_the_warning_has_the_id_of_the_error(
+    answer: Callable[[httpx.Request], httpx.Response], error: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    await check({"Niterói/RJ"}, answer)
+    assert caplog.messages == [f"Cities not checked, IBGE failed: {error}"]
 
 
 async def test_a_wrong_city_stops_the_boot_before_any_source_is_built(monkeypatch: pytest.MonkeyPatch) -> None:

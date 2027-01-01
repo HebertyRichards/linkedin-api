@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import Mapping
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -7,10 +8,9 @@ import httpx
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from app.config.settings import Settings
-from app.errors import RetryableError, UnusableReplyError
+from app.errors import AppError, ErrorKind, Remedy, from_status
 from app.schemas.job import PendingCause
 from app.utils.circuit_breaker import CircuitBreaker
-from app.utils.mask import redact
 from app.utils.retry import parse_retry_after, retrying
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,20 @@ _INVALID_JSON_TEXTS = (
 )
 
 
+# Gemini refuses a wrong key with a 400 whose only clue is the text ("Please pass a valid API key"); Groq, with a 401.
+_KEY_TEXT = "api key"
+# The short name of an error ("model_not_found"). Any other text of the provider stays out of the log: it can carry
+# resume text.
+_ERROR_NAME = re.compile(r"\w{1,60}", re.ASCII)
+_CAUSES = {
+    ErrorKind.unauthorized: PendingCause.ai_key_refused,
+    ErrorKind.rate_limited: PendingCause.ai_quota,
+    ErrorKind.network: PendingCause.ai_down,
+    ErrorKind.server_error: PendingCause.ai_down,
+    ErrorKind.unusable_reply: PendingCause.ai_unusable,
+}
+
+
 class ChatModel(Protocol):
     """What the assessor and the tailor need from an LLM."""
 
@@ -44,30 +58,68 @@ class ChatModel(Protocol):
         self, system: str, user: str, response_format: Mapping[str, object], schema: type[Reply]
     ) -> Reply | None:
         """The reply, read as `schema` (the same shape as `response_format`). None when no model could answer now
-        (down, quota used up, refused); UnusableReplyError when one answered, but not with that JSON."""
+        (down, quota used up, refused). Raises AppError, always `llm.unusable_reply`, when one answered, but not with
+        that JSON."""
         ...
+
+
+def _error(response: httpx.Response) -> dict[str, object]:
+    """The `error` of a refused call, which Gemini sends inside a list. Empty: another shape."""
+    try:
+        data: object = response.json()
+    except ValueError:
+        return {}
+    if isinstance(data, list) and data:
+        data = data[0]
+    error = data.get("error") if isinstance(data, dict) else None
+    return error if isinstance(error, dict) else {}
 
 
 def _is_invalid_json(response: httpx.Response) -> bool:
     if response.status_code != 400:
         return False
-    try:
-        error = response.json()["error"]
-        code, text = error.get("code"), str(error.get("message")).lower()
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return False
-    return code == _INVALID_JSON_CODE or any(known in text for known in _INVALID_JSON_TEXTS)
+    error = _error(response)
+    text = str(error.get("message")).lower()
+    return error.get("code") == _INVALID_JSON_CODE or any(known in text for known in _INVALID_JSON_TEXTS)
 
 
-def _message(response: httpx.Response) -> dict[str, object] | None:
-    """The model's message in a 200. None: the provider failed, which can come inside a 200 (OpenRouter sends an
-    `error` with no choices, or in the choice next to a text cut in the middle)."""
+def _refused(response: httpx.Response) -> AppError:
+    error = _error(response)
+    names = (error.get("code"), error.get("status"))  # Groq's place for it, and Gemini's
+    detail = next((name for name in names if isinstance(name, str) and _ERROR_NAME.fullmatch(name)), "")
+    if response.status_code == 400 and _KEY_TEXT in str(error.get("message")).lower():
+        return AppError("llm", ErrorKind.unauthorized, detail, status=400)
+    retry_after = parse_retry_after(response.headers.get("retry-after"))
+    return from_status("llm", response.status_code, detail, retry_after=retry_after)
+
+
+def _message(response: httpx.Response) -> dict[str, object]:
+    """The model's message in a 200. Raises AppError when the provider failed, which can come inside a 200 (OpenRouter
+    sends an `error` with no choices, or in the choice next to a text cut in the middle)."""
     try:
         choice = response.json()["choices"][0]
         message, failed = choice["message"], choice.get("error") or choice.get("finish_reason") == "error"
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-        return None
-    return message if isinstance(message, dict) and not failed else None
+        message, failed = None, True
+    if failed or not isinstance(message, dict):
+        raise AppError("llm", ErrorKind.server_error, "provider error in the answer", status=response.status_code)
+    return message
+
+
+def _read[Reply: BaseModel](response: httpx.Response, schema: type[Reply]) -> Reply:
+    def unusable(reason: str) -> AppError:
+        # Never the reply nor the body: they can carry resume text.
+        return AppError("llm", ErrorKind.unusable_reply, reason, status=response.status_code)
+
+    if _is_invalid_json(response):
+        raise unusable("invalid JSON")
+    content = _message(response).get("content")
+    if not isinstance(content, str):
+        raise unusable("no text")
+    try:
+        return schema.model_validate_json(content)
+    except ValidationError as e:
+        raise unusable(f"{e.error_count()} error(s) in {schema.__name__}") from None
 
 
 class ChatClient:
@@ -109,61 +161,39 @@ class ChatClient:
         provider is up. Everything else (network, quota, refusal, an error inside a 200) is None."""
         if not self._breaker.allow():
             return None
-        response = await self._answer(system, user, response_format)
-        if response is not None and _is_invalid_json(response):
-            response = await self._answer(system, user, response_format)  # one bad sample: ask once more
-        if response is None:
-            return None
-        if _is_invalid_json(response):
-            self._breaker.record_success()
-            raise self._unusable("invalid JSON (status 400)")  # never the body: it can carry resume text
-        message = _message(response)
-        if message is None:
-            self.failure = PendingCause.ai_error
-            self._breaker.record_failure()
-            logger.warning("LLM %s unavailable: provider error inside a 200", self.model)
+        try:
+            response = await self._answer(system, user, response_format)
+            if _is_invalid_json(response):
+                response = await self._answer(system, user, response_format)  # one bad sample: ask once more
+            reply = _read(response, schema)
+        except AppError as e:
+            self.failure = _CAUSES.get(e.kind, PendingCause.ai_error)
+            if e.kind is ErrorKind.unusable_reply:
+                self._breaker.record_success()
+                logger.warning("LLM %s reply unusable: %s", self.model, e)
+                raise
+            if e.retry_after is not None and e.retry_after > _MINUTE_WINDOW_SECONDS:
+                self._breaker.trip(e.retry_after)  # the daily quota: stop asking until the window passes
+            else:
+                self._breaker.record_failure()
+            # A refusal (key, model, request) is configuration: it would fail for every job.
+            level = logging.ERROR if e.remedy is Remedy.fix else logging.WARNING
+            logger.log(level, "LLM %s unavailable: %s", self.model, e)
             return None
         self._breaker.record_success()
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise self._unusable("no text")
-        try:
-            return schema.model_validate_json(content)
-        except ValidationError as e:
-            raise self._unusable(f"{e.error_count()} error(s) in {schema.__name__}") from None
+        return reply
 
-    def _unusable(self, reason: str) -> UnusableReplyError:
-        logger.warning("LLM %s reply unusable: %s", self.model, reason)
-        return UnusableReplyError(reason)
-
-    async def _answer(self, system: str, user: str, response_format: Mapping[str, object]) -> httpx.Response | None:
-        """The provider's answer (a 200, or the 400 of an invalid JSON). None: down, quota used up or refused."""
-        try:
-            response = await retrying(
-                lambda: self._post(system, user, response_format),
-                attempts=_ATTEMPTS,
-                base_delay=self._retry_base_delay,
-                max_delay=_MINUTE_WINDOW_SECONDS,
-            )
-        except RetryableError as e:
-            self._breaker.record_failure()
-            logger.warning("LLM %s unavailable: %s", self.model, e)
-            return None
-        if response.status_code == 429:
-            # Quota used up for longer than a retry can wait: stop asking until the window passes.
-            retry_after = parse_retry_after(response.headers.get("retry-after"))
-            self._breaker.trip(retry_after)
-            logger.warning("LLM %s quota used up (retry after %ss)", self.model, retry_after)
-            return None
-        if response.is_error and not _is_invalid_json(response):
-            # 4xx: wrong key, model or request. Configuration, so it would fail for every job.
-            self.failure = PendingCause.ai_error
-            self._breaker.record_failure()
-            logger.error("LLM %s refused: status %d: %s", self.model, response.status_code, redact(response.text[:300]))
-            return None
-        return response
+    async def _answer(self, system: str, user: str, response_format: Mapping[str, object]) -> httpx.Response:
+        return await retrying(
+            lambda: self._post(system, user, response_format),
+            attempts=_ATTEMPTS,
+            base_delay=self._retry_base_delay,
+            max_delay=_MINUTE_WINDOW_SECONDS,
+            max_wait=_MINUTE_WINDOW_SECONDS,
+        )
 
     async def _post(self, system: str, user: str, response_format: Mapping[str, object]) -> httpx.Response:
+        """A 200, or the 400 of an invalid JSON. Raises AppError for any other answer."""
         body: dict[str, object] = {
             "model": self.model,
             "temperature": 0,
@@ -180,15 +210,10 @@ class ChatClient:
                 timeout=_TIMEOUT_SECONDS,
             )
         except httpx.HTTPError as e:
-            self.failure = PendingCause.ai_error
-            raise RetryableError(f"network error: {type(e).__name__}") from e
-        if response.status_code == 429 or response.status_code >= 500:
-            self.failure = PendingCause.ai_quota if response.status_code == 429 else PendingCause.ai_error
-            retry_after = parse_retry_after(response.headers.get("retry-after"))
-            if response.status_code == 429 and retry_after is not None and retry_after > _MINUTE_WINDOW_SECONDS:
-                return response  # a quota window, not a blip: complete() opens the breaker instead
-            raise RetryableError(f"status {response.status_code}", retry_after)
-        return response
+            raise AppError("llm", ErrorKind.network, type(e).__name__) from e
+        if response.is_success or _is_invalid_json(response):
+            return response
+        raise _refused(response)
 
 
 class FallbackChat:
@@ -212,16 +237,17 @@ class FallbackChat:
         primary_answered = False
         try:
             reply = await self._primary.complete(system, user, response_format, schema)
-        except UnusableReplyError:
+        except AppError as e:
+            if e.kind is not ErrorKind.unusable_reply:
+                raise
             reply, primary_answered = None, True
         if reply is not None:
             return reply
-        if not primary_answered:
-            self.failure = self._primary.failure
+        self.failure = self._primary.failure
         try:
             reply = await self._fallback.complete(system, user, response_format, schema)
-        except UnusableReplyError:
-            if primary_answered:
+        except AppError as e:
+            if e.kind is not ErrorKind.unusable_reply or primary_answered:
                 raise
             return None
         if reply is None and primary_answered:

@@ -5,7 +5,7 @@ from typing import Literal
 from app.schemas.job import Source
 from app.utils.mask import redact
 
-Service = Literal["email", "whatsapp", "telegram"] | Source
+Service = Literal["email", "whatsapp", "telegram", "llm", "ibge"] | Source
 
 
 class ErrorKind(StrEnum):
@@ -23,6 +23,7 @@ class ErrorKind(StrEnum):
     other_instance = "other_instance"  # another worker reads the same bot (a deploy overlap)
     job_not_found = "job_not_found"  # the service does not know the job (anymore)
     details_missing = "details_missing"  # the search did not leave the details of this job
+    unusable_reply = "unusable_reply"  # a model answered, but not with the JSON asked: it is not down
 
 
 class Remedy(StrEnum):
@@ -70,6 +71,8 @@ CATALOG: Mapping[Service, frozenset[ErrorKind]] = {
     "workable": _SOURCE | {ErrorKind.details_missing},
     "solides": _SOURCE | {ErrorKind.job_not_found},
     "infojobs": _SOURCE,
+    "llm": _STATUS | {ErrorKind.network, ErrorKind.layout_changed, ErrorKind.unusable_reply},
+    "ibge": _STATUS | {ErrorKind.network, ErrorKind.layout_changed},
 }
 
 
@@ -115,6 +118,7 @@ class AppError(Exception):
                 | ErrorKind.hourly_cap
                 | ErrorKind.other_instance
                 | ErrorKind.details_missing
+                | ErrorKind.unusable_reply
             ):
                 return Remedy.wait
             case ErrorKind.unauthorized | ErrorKind.forbidden | ErrorKind.rejected | ErrorKind.job_not_found:
@@ -141,19 +145,3 @@ def from_status(service: Service, status: int, detail: str = "", *, retry_after:
 def error_name(error: BaseException) -> str:
     """The id of a catalogue error, the class of any other: never its text, which may carry private data."""
     return error.id if isinstance(error, AppError) else type(error).__name__
-
-
-class UnknownCityError(Exception):
-    """A configured city does not exist in its state: the boot stops."""
-
-
-class RetryableError(Exception):
-    """A failed attempt worth repeating: network error, 429 or 5xx."""
-
-    def __init__(self, reason: str, retry_after: float | None = None) -> None:
-        super().__init__(reason)
-        self.retry_after = retry_after
-
-
-class UnusableReplyError(Exception):
-    """An LLM answered, but not with the JSON that was asked. It is not down: another model may do better."""

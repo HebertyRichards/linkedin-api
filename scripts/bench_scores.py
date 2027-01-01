@@ -17,7 +17,7 @@ from collections import Counter
 import httpx
 
 from app.config.settings import get_settings
-from app.errors import AppError, UnusableReplyError
+from app.errors import AppError, ErrorKind
 from app.services.ai import build_ai
 from app.services.profile import load_profile
 from app.services.tailor import MIN_SCORE
@@ -51,7 +51,9 @@ async def bench(limit: int) -> None:
                     continue
                 try:
                     base = await assessor.assess(job, details)
-                except UnusableReplyError as e:
+                except AppError as e:
+                    if e.kind is not ErrorKind.unusable_reply:
+                        raise
                     print(f"{source.name} {job.title}: sem nota (resposta inválida: {e})")
                     continue
                 if base is None:

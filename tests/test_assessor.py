@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.errors import UnusableReplyError
+from app.errors import AppError
 from app.schemas.job import JobDetails
 from app.schemas.resume import Resume, load_resume, parse_contact, parse_resume
 from app.services.assessor import JobAssessor, technologies, versioned_skills, without_versions
@@ -133,7 +133,7 @@ async def test_an_unusable_reply_is_told_apart_from_the_ai_being_down(resume: Re
     assessor, client = assessor_for(lambda _: reply(content), resume)
     async with client:
         for n in range(5):  # never an outage: the breaker stays closed
-            with pytest.raises(UnusableReplyError):
+            with pytest.raises(AppError, match=r"llm\.unusable_reply"):
                 await assessor.assess(job(n), DETAILS)
 
 
@@ -142,7 +142,7 @@ async def test_a_200_without_text_is_unusable(resume: Resume, message: dict[str,
     body = {"choices": [{"message": message, "finish_reason": "length"}]}
     assessor, client = assessor_for(lambda _: httpx.Response(200, json=body), resume)
     async with client:
-        with pytest.raises(UnusableReplyError):
+        with pytest.raises(AppError, match=r"llm\.unusable_reply"):
             await assessor.assess(job(1), DETAILS)
 
 
@@ -198,7 +198,7 @@ async def test_the_fallback_also_covers_an_unusable_reply(
         )
         assessor = JobAssessor(chat, resume)
         if expected == "unusable":
-            with pytest.raises(UnusableReplyError):
+            with pytest.raises(AppError, match=r"llm\.unusable_reply"):
                 await assessor.assess(job(1), DETAILS)
         else:
             result = await assessor.assess(job(1), DETAILS)
@@ -233,7 +233,7 @@ async def test_invalid_json_never_turns_the_ai_off(resume: Resume, monkeypatch: 
             assert await assessor.assess(job(n), DETAILS) is None
         now += 61  # half open: a single failure would turn the AI off again, for twice as long
         for n in range(4):
-            with pytest.raises(UnusableReplyError):
+            with pytest.raises(AppError, match=r"llm\.unusable_reply"):
                 await assessor.assess(job(n), DETAILS)
         result = await assessor.assess(job(9), DETAILS)
 
@@ -261,7 +261,7 @@ async def test_the_text_of_an_invalid_reply_is_never_logged(resume: Resume, capl
     refused = invalid_json(code="json_validate_failed", failed_generation="Trabalhou na Padaria Modelo")
     assessor, client = assessor_for(lambda _: refused, resume)
     async with client:
-        with pytest.raises(UnusableReplyError):
+        with pytest.raises(AppError, match=r"llm\.unusable_reply"):
             await assessor.assess(job(1), DETAILS)
 
     assert "openai/gpt-oss-20b" in caplog.text

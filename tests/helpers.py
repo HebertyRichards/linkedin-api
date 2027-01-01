@@ -7,9 +7,10 @@ from pydantic import SecretStr
 
 from app.channels.base import Attachment, Message
 from app.config.settings import Channel, Settings
-from app.errors import AppError, UnusableReplyError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import Assessment, Job, JobDetails, PendingCause, Source, Workplace
 from app.schemas.resume import TailoredResume
+from app.services.assessor import Assessor
 from app.services.dispatcher import Dispatcher
 from app.services.llm import ChatClient
 from app.services.tailor import TailoredFile
@@ -220,7 +221,7 @@ class FakeAssessor:
     async def assess(self, job: Job, details: JobDetails) -> Assessment | None:
         self.calls.append(job.key)
         if job.key in self.unusable:
-            raise UnusableReplyError("not JSON")
+            raise AppError("llm", ErrorKind.unusable_reply, "not JSON")
         return self._scores.get(job.key, self._default)
 
 
@@ -275,7 +276,7 @@ def make_watcher(
     clock: Clock | None = None,
     searches: list[str] | None = None,
     location: str = "Brazil",
-    assessor: FakeAssessor | None = None,
+    assessor: Assessor | None = None,
     tailor: FakeTailor | None = None,
     workplaces: WorkplaceFilter | None = None,
     alerts: Dispatcher | None = None,

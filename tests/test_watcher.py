@@ -751,9 +751,9 @@ async def test_job_page_down_holds_the_job_until_it_can_be_scored() -> None:
     assert "Nota 80/100" in email.sent[0].text
 
 
-async def test_a_job_page_that_keeps_failing_is_given_up() -> None:
+async def test_a_job_page_that_changed_is_given_up() -> None:
     store = SeenStore(None)
-    source = FakeSource([[], [job(1)]], details=from_status("linkedin", 500))
+    source = FakeSource([[], [job(1)]], details=AppError("linkedin", ErrorKind.layout_changed))
     watcher = make_watcher(source, [FakeNotifier("email")], store=store)
 
     for _ in range(5):
@@ -799,7 +799,7 @@ async def test_the_ai_down_never_gives_a_job_up() -> None:
 
 async def test_a_broken_page_and_an_unusable_reply_are_counted_apart() -> None:
     store = SeenStore(None)
-    source = FakeSource([[], [job(1)]], details=from_status("linkedin", 500))
+    source = FakeSource([[], [job(1)]], details=AppError("linkedin", ErrorKind.layout_changed))
     assessor = FakeAssessor({}, default=assessment(80))
     assessor.unusable = {job(1).key}
     watcher = make_watcher(source, [FakeNotifier("email")], store=store, assessor=assessor)
@@ -1164,77 +1164,148 @@ async def test_a_bug_in_one_source_stops_the_other_reads() -> None:
     assert hangs.cancelled
 
 
-# --- BR-002: a job whose page the site refuses must not hold the others of its source ---
+# --- BR-002: a page the site refuses, or does not give, must not hold the others of its source ---
+
+SITE_ERRORS = [
+    from_status("linkedin", 403),
+    from_status("linkedin", 500),
+    AppError("linkedin", ErrorKind.network),
+]
+site_error = pytest.mark.parametrize("error", SITE_ERRORS, ids=lambda error: error.kind)
 
 
-class _Refusing(FakeSource):
-    """The pages of the jobs in `refused` are a block; the others open."""
+class _Failing(FakeSource):
+    """The pages of the jobs in `failing` give their error; the others open."""
 
-    def __init__(self, jobs: list[Job], refused: set[str]) -> None:
+    def __init__(self, jobs: list[Job], failing: dict[str, AppError]) -> None:
         super().__init__([jobs])
-        self.refused = refused
+        self.failing = failing
 
     async def fetch_details(self, job: Job) -> JobDetails:
-        self.details = from_status("linkedin", 403) if job.key in self.refused else DETAILS
+        self.details = self.failing.get(job.key, DETAILS)
         return await super().fetch_details(job)
 
 
+@site_error
+async def test_one_page_that_fails_holds_no_other_job(error: AppError) -> None:
+    jobs = [job(n) for n in range(1, 6)]
+    source = _Failing(jobs, {jobs[0].key: error, jobs[2].key: error})  # not in a row: the site is up
+    email, store = FakeNotifier("email"), SeenStore(None)
+
+    result = await make_watcher(source, [email], store=store).digest_now()
+
+    assert {key for message in email.sent for key in message.keys} == {j.key for j in jobs} - source.failing.keys()
+    assert result is not None and (result.pending, result.complete) == (2, False)
+
+
+@site_error
+async def test_two_pages_in_a_row_stop_the_source_and_only_it(error: AppError) -> None:
+    linkedin = _Failing([job(n) for n in range(1, 6)], {job(n).key: error for n in range(1, 6)})
+    gupy = FakeSource([[gupy_job(n) for n in range(1, 6)]], name="gupy")
+    email = FakeNotifier("email")
+
+    result = await make_watcher(None, [email], sources=[linkedin, gupy]).digest_now()
+
+    assert linkedin.detail_calls == [job(1).key, job(2).key]
+    assert sorted(_keys(email)) == [gupy_job(n).key for n in range(1, 6)]
+    assert result is not None and result.pending == 5
+
+
+async def test_a_page_that_changed_says_the_site_is_up() -> None:
+    jobs = [job(n) for n in range(1, 5)]
+    down = from_status("linkedin", 500)
+    source = _Failing(
+        jobs, {jobs[0].key: down, jobs[1].key: AppError("linkedin", ErrorKind.layout_changed), jobs[2].key: down}
+    )
+
+    await make_watcher(source, [FakeNotifier("email")]).digest_now()
+
+    assert source.detail_calls == [j.key for j in jobs]
+
+
+@site_error
 @pytest.mark.parametrize("read", ["digest_now", "cycle"])
-async def test_a_page_refused_twice_goes_after_the_others(read: str) -> None:
+async def test_pages_that_always_fail_go_after_the_others(read: str, error: AppError) -> None:
     jobs = [job(n) for n in range(1, 7)]
-    source = _Refusing(jobs, {jobs[1].key, jobs[3].key})
+    source = _Failing(jobs, {jobs[1].key: error, jobs[2].key: error})
     email, store = FakeNotifier("email"), SeenStore(None)
     store.add_baseline("linkedin|python|brazil")
     watcher = make_watcher(source, [email], store=store)
 
-    for _ in range(5):  # each refused page stops two reads
+    for _ in range(5):  # together, they stop the first two reads
         await getattr(watcher, read)()
 
-    assert {key for message in email.sent for key in message.keys} == {job.key for job in jobs} - source.refused
-    assert not any(store.is_seen(key) for key in source.refused)  # it waits: never given up for a block
+    assert {key for message in email.sent for key in message.keys} == {j.key for j in jobs} - source.failing.keys()
+    assert not any(store.is_seen(key) for key in source.failing)  # they wait: never given up
 
 
-async def test_a_page_refused_once_keeps_its_place() -> None:
+@site_error
+async def test_a_page_that_always_fails_does_not_have_its_source_read_all_day(error: AppError) -> None:
+    clock = Clock()
+    source = _Failing([job(1)], {job(1).key: error})
+    watcher = make_watcher(source, [FakeNotifier("email")], clock=clock)
+
+    for _ in range(24):  # a day of hours, one whole digest every 6
+        await watcher.digest_if_due()
+        clock.advance(minutes=60)
+
+    assert source.detail_calls == [job(1).key] * 5  # the 4 digests, and the one retry after the first failure
+
+
+async def test_a_page_that_failed_once_keeps_its_place() -> None:
     """Behind the others, a job that met a passing 403 would wait for days: a digest stops at the first good round."""
     jobs = [job(n) for n in range(1, 4)]
-    source = _Refusing(jobs, {jobs[0].key})
+    source = _Failing(jobs, {j.key: from_status("linkedin", 403) for j in jobs[:2]})
     watcher = make_watcher(source, [FakeNotifier("email")])
 
     await watcher.digest_now()
-    source.refused.clear()
+    source.failing.clear()
     await watcher.digest_now()
 
-    assert source.detail_calls == [jobs[0].key, *(j.key for j in jobs)]
+    assert source.detail_calls == [jobs[0].key, jobs[1].key, *(j.key for j in jobs)]
 
 
-async def test_a_source_that_refuses_every_page_for_a_while_loses_no_job() -> None:
+@site_error
+async def test_a_site_down_for_a_while_loses_no_job(error: AppError) -> None:
     jobs = [job(n) for n in range(1, 6)]
-    source = _Refusing(jobs, {j.key for j in jobs})
+    source = _Failing(jobs, {j.key: error for j in jobs})
     email = FakeNotifier("email")
     watcher = make_watcher(source, [email])
 
-    for _ in range(4):
+    for _ in range(10):
         await watcher.digest_now()
-    assert email.sent == [] and len(source.detail_calls) == 4  # one page each time
-    source.refused.clear()
+    assert email.sent == [] and len(source.detail_calls) == 20  # two pages each time
+    source.failing.clear()
     await watcher.digest_now()
 
     assert {key for message in email.sent for key in message.keys} == {j.key for j in jobs}
 
 
-async def test_a_refused_page_does_not_leave_the_list_without_scores() -> None:
+async def test_failing_pages_do_not_leave_the_list_without_scores() -> None:
     jobs = [job(n) for n in range(1, 6)]
-    watcher = make_watcher(_Refusing(jobs, {jobs[1].key}), [FakeNotifier("email")])
+    down = from_status("linkedin", 403)
+    watcher = make_watcher(_Failing(jobs, {jobs[1].key: down, jobs[2].key: down}), [FakeNotifier("email")])
 
     lists = [await watcher.list_now() for _ in range(3)]
 
-    assert [(done.shown, done.scored) for done in lists if done] == [(5, 1), (5, 1), (5, 4)]
+    assert [(done.shown, done.scored) for done in lists if done] == [(5, 1), (5, 1), (5, 3)]
 
 
-async def test_a_refused_page_keeps_its_turn_among_the_other_sources() -> None:
+async def test_vagas_does_not_hide_an_error_that_is_not_an_unusable_reply() -> None:
+    class _Broken(FakeAssessor):
+        async def assess(self, job: Job, details: JobDetails) -> Assessment | None:
+            raise AppError("llm", ErrorKind.network)
+
+    watcher = make_watcher(FakeSource([[job(1)]]), [FakeNotifier("email")], assessor=_Broken({}))
+
+    with pytest.raises(AppError, match=r"llm\.network"):
+        await watcher.list_now()
+
+
+async def test_a_failing_page_keeps_its_turn_among_the_other_sources() -> None:
     """Behind the jobs of every source, it would wait for days: a digest stops at the first good round."""
     gupy = [Job(id=str(n), title="Dev", source="gupy", site="acme") for n in range(1, 21)]
-    linkedin = _Refusing([job(1), job(2)], {job(1).key})
+    linkedin = _Failing([job(1), job(2)], {job(1).key: from_status("linkedin", 403)})
     low = FakeAssessor({j.key: assessment(10) for j in (*gupy, job(2))})
     watcher = make_watcher(
         None, [FakeNotifier("email")], sources=[linkedin, FakeSource([gupy], name="gupy")], assessor=low
@@ -1283,7 +1354,7 @@ async def test_a_scored_job_that_closed_during_the_block_never_goes_out() -> Non
 
 async def test_a_scored_job_whose_page_is_broken_is_given_up() -> None:
     store, email = SeenStore(None), FakeNotifier("email")
-    source = FakeSource([[job(1)]], details=from_status("linkedin", 500))
+    source = FakeSource([[job(1)]], details=AppError("linkedin", ErrorKind.layout_changed))
     assessor = FakeAssessor({}, cache={job(1).key: assessment(90)})
     watcher = make_watcher(source, [email], store=store, assessor=assessor, tailor=FakeTailor())
 

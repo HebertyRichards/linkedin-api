@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
-from app.errors import AppError, Remedy, RetryableError
+from app.errors import AppError, Remedy
 
 MAX_DELAY_SECONDS = 30.0
 
@@ -42,17 +42,15 @@ async def retrying[T](
     max_delay: float = MAX_DELAY_SECONDS,
     max_wait: float | None = None,
 ) -> T:
-    """Runs `call` up to `attempts` times while it raises RetryableError or an AppError to be retried. The last one
+    """Runs `call` up to `attempts` times while it raises an AppError whose remedy is to retry. The last one
     propagates, and so does one that asks for a wait longer than `max_wait`."""
     attempt = 1
     while True:
         try:
             return await call()
-        except (RetryableError, AppError) as e:
-            if isinstance(e, AppError) and e.remedy is not Remedy.retry:
-                raise
+        except AppError as e:
             too_long = max_wait is not None and e.retry_after is not None and e.retry_after > max_wait
-            if too_long or attempt >= attempts:
+            if e.remedy is not Remedy.retry or too_long or attempt >= attempts:
                 raise
             await asyncio.sleep(backoff(attempt, base_delay, e.retry_after, max_delay))
             attempt += 1

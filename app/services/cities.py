@@ -4,7 +4,7 @@ from difflib import get_close_matches
 import httpx
 from pydantic import BaseModel, Field, TypeAdapter
 
-from app.errors import RetryableError, UnknownCityError
+from app.errors import AppError, ErrorKind, from_status
 from app.services.workplace import WorkplaceFilter, place_key
 from app.sources.base import JSON_HEADERS, TIMEOUT_SECONDS
 from app.utils.retry import retrying
@@ -15,6 +15,11 @@ logger = logging.getLogger(__name__)
 # "microrregiao", which is null in a new city (Boa Esperança do Norte, MT).
 _URL = "https://servicodados.ibge.gov.br/api/v1/localidades/estados/{states}/municipios?view=nivelado"
 _ATTEMPTS = 3
+
+
+class UnknownCityError(Exception):
+    """A configured city does not exist in its state: the boot stops. Not in the error catalogue (`errors.py`): the
+    setting is wrong, no service failed."""
 
 
 class _City(BaseModel):
@@ -36,11 +41,8 @@ async def check_cities(
     states = sorted({place.rpartition("/")[2] for place in wanted})
     try:
         cities = await retrying(lambda: _fetch(client, states), attempts=_ATTEMPTS, base_delay=retry_base_delay)
-    except RetryableError as e:
+    except AppError as e:
         logger.warning("Cities not checked, IBGE failed: %s", e)
-        return
-    except ValueError as e:
-        logger.warning("Cities not checked, IBGE sent an unexpected answer: %s", type(e).__name__)
         return
     missing = set(states) - {city.state for city in cities}
     if missing:
@@ -61,10 +63,13 @@ async def _fetch(client: httpx.AsyncClient, states: list[str]) -> list[_City]:
             _URL.format(states="%7C".join(states)), headers=JSON_HEADERS, timeout=TIMEOUT_SECONDS
         )
     except httpx.HTTPError as e:
-        raise RetryableError(type(e).__name__) from e
+        raise AppError("ibge", ErrorKind.network, type(e).__name__) from e
     if not response.is_success:
-        raise RetryableError(f"status {response.status_code}")
-    return _CITIES.validate_json(response.content)
+        raise from_status("ibge", response.status_code)
+    try:
+        return _CITIES.validate_json(response.content)
+    except ValueError as e:
+        raise AppError("ibge", ErrorKind.layout_changed, type(e).__name__, status=response.status_code) from e
 
 
 def _with_closest(place: str, known: dict[str, str]) -> str:

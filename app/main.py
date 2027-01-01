@@ -10,10 +10,9 @@ from app.channels.factory import build_channels
 from app.channels.telegram import TelegramInbox
 from app.config.logging_config import setup_logging
 from app.config.settings import Settings, get_settings
-from app.errors import UnknownCityError
 from app.schemas.resume import Profile, Resume
 from app.services.ai import build_ai
-from app.services.cities import check_cities
+from app.services.cities import UnknownCityError, check_cities
 from app.services.commands import Commands
 from app.services.daily_report import build_report
 from app.services.dispatcher import Dispatcher
