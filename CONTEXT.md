@@ -105,10 +105,12 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   - currículo sem nenhuma habilidade ou tecnologia não deixa o worker subir;
   - inglês obrigatório acima do nível do currículo limita a 50 (código): a vaga que bate em todo o resto ainda
     sai, e qualquer outra lacuna a derruba;
-  - vaga acima de todos os níveis buscados (`perfil_busca.niveis` no YAML) vai no máximo a 40 (código): a IA
-    copia da vaga o trecho que diz o nível, e o limite só vale se ele está no título ou na descrição e não é um dos
-    níveis buscados. O campo é o que a pessoa procura, não o nível que ela tem: um júnior que também quer pleno escreve
-    os dois. Sem níveis, nada é limitado, e a IA nem recebe a regra;
+  - vaga acima de todos os níveis buscados (`perfil_busca.niveis` no YAML) vai no máximo a 40 (código). A IA copia da vaga
+    o trecho que diz o nível, e o limite só vale se ele está no título, na descrição ou no nível que a fonte informa, e
+    se nem ele nem o título dizem um dos níveis buscados, em qualquer grafia ("Sr." é Sênior). Na dúvida, a vaga sai;
+  - esse limite de nível vale só para a nota base: o nível é da vaga, e não do currículo ajustado;
+  - o campo é o que a pessoa procura, não o nível que ela tem: um júnior que também quer pleno escreve os dois. Sem
+    níveis, nada é limitado, e a IA nem recebe a regra;
   - não está acima: uma faixa com um nível buscado ("pleno a sênior"), a vaga que não diz o nível e o "Mid-Senior level"
     do LinkedIn sozinho. "Lead", "staff" e "especialista" só contam como sênior na profissão que usa a palavra assim:
     em software, sim; em Enfermeiro Especialista ou Staff Accountant, não;

@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from app.errors import AppError
-from app.schemas.job import JobDetails
+from app.schemas.job import JobDetails, Source
 from app.schemas.resume import Resume, load_resume, parse_contact, parse_resume
 from app.services.assessor import JobAssessor, technologies, versioned_skills, without_versions
 from app.services.llm import FallbackChat
@@ -597,7 +597,12 @@ def seeking(*levels: str) -> Resume:
         (["Júnior", "Pleno"], "Staff Engineer", "staff", 40),
         (["Júnior"], "Dev Pleno", "Pleno", 40),
         (["Sênior"], "Senior Dev", "Senior", 90),  # the model named a sought level (seen with gpt-oss-20b)
+        (["Sênior"], "Sr. Dev", "Sr.", 90),  # the same level in another spelling
+        (["Pleno"], "Mid-level Dev", "Mid-level", 90),
+        (["Estágio"], "Dev Intern", "Intern", 90),
         (["Pleno"], "Dev Pleno a Sênior", "Pleno a Sênior", 90),
+        (["Pleno"], "Dev Pleno a Sênior", "Sênior", 90),  # only the upper end of the range
+        (["Júnior"], "Dev Júnior", "sênior", 90),  # a colleague's level, in the description
         (["Júnior", "Pleno"], "Dev", "Mid-Senior level", 90),  # LinkedIn's label: the posting states no level
         (["Júnior", "Pleno"], "Dev Sênior", "", 90),
         (["Júnior", "Pleno"], "Dev Sênior", None, 90),  # unreadable
@@ -609,11 +614,32 @@ async def test_only_a_job_that_states_a_level_above_every_sought_one_scores_at_m
 ) -> None:
     content = {"score": 90, "workplace": "remote", "reasons": "Atende.", "gaps": [], "level_above": named}
     assessor, client = assessor_for(lambda _: reply(json.dumps(content)), seeking(*levels))
-    details = DETAILS.model_copy(update={"seniority": "Mid-Senior level"})
+    details = JobDetails(description="Go, com apoio de um dev sênior.", seniority="Mid-Senior level")
     async with client:
         result = await assessor.assess(job(1, title), details)
 
     assert result is not None and result.score == score
+
+
+@pytest.mark.parametrize(("source", "score"), [("solides", 40), ("linkedin", 90)])
+async def test_the_level_field_of_the_source_states_the_level_except_on_linkedin(source: Source, score: int) -> None:
+    content = {"score": 90, "workplace": "remote", "reasons": "Atende.", "gaps": [], "level_above": "Sênior"}
+    assessor, client = assessor_for(lambda _: reply(json.dumps(content)), seeking("Júnior"))
+    target = job(1, "Dev").model_copy(update={"source": source})
+    async with client:
+        result = await assessor.assess(target, DETAILS.model_copy(update={"seniority": "Sênior"}))
+
+    assert result is not None and result.score == score
+
+
+async def test_the_level_limits_only_the_score_that_decides_the_sending() -> None:
+    """The level is the job's: judged again on the tailored resume, it would throw a good file away."""
+    content = {"score": 90, "workplace": "remote", "reasons": "Atende.", "gaps": [], "level_above": "Sênior"}
+    assessor, client = assessor_for(lambda _: reply(json.dumps(content)), seeking("Júnior"))
+    async with client:
+        second = await assessor.score_resume(job(1, "Dev Sênior"), DETAILS, seeking("Júnior"))
+
+    assert second is not None and second.score == 90
 
 
 @pytest.mark.parametrize("levels", [["Júnior"], ["Júnior", "Pleno"], []])

@@ -58,7 +58,7 @@ def test_the_sought_levels_may_be_absent_blank_or_empty(text: str) -> None:
     assert load_profile(make_settings(resume_file="", resume_yaml=text)).resume.perfil_busca.niveis == []
 
 
-@pytest.mark.parametrize("written", ["níveis", "Niveis"])
+@pytest.mark.parametrize("written", ["níveis", "Niveis", "nivel", "nível"])
 def test_misspelt_sought_levels_stop_the_worker(written: str) -> None:
     """Dropped in silence, every level would go out to someone who asked for one."""
     with pytest.raises(RuntimeError, match=r"misspelt section: rename it to perfil_busca\.niveis$"):

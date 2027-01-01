@@ -259,15 +259,15 @@ def _misspelt_sections(resume: Resume, data: object) -> list[str]:
     empty = [*resume.empty_sections, *([] if resume.registros else ["registros"])]
     misspelt = _almost_named(empty, Resume, data)
     if not resume.perfil_busca.niveis and isinstance(data, dict):
-        names = _almost_named(["niveis"], SearchProfile, data.get("perfil_busca"))
+        names = _almost_named(["niveis"], SearchProfile, data.get("perfil_busca"), cutoff=0.7)  # "nivel"
         misspelt += [f"perfil_busca.{name}" for name in names]
     return misspelt
 
 
-def _almost_named(empty: list[str], model: type[_Model], data: object) -> list[str]:
+def _almost_named(empty: list[str], model: type[_Model], data: object, *, cutoff: float = 0.9) -> list[str]:
     unknown = [plain(str(key)) for key in data if key not in model.model_fields] if isinstance(data, dict) else []
     # 0.9 is about one letter off: "informacao" is another word.
-    return [section for section in empty if get_close_matches(section, unknown, cutoff=0.9)]
+    return [section for section in empty if get_close_matches(section, unknown, cutoff=cutoff)]
 
 
 def _load(text: str) -> object:

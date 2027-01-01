@@ -72,17 +72,17 @@ habilidades: {{principais: [{person.skills}]}}
 
 
 async def _scores(chat: ChatModel, case: Case) -> list[int | None]:
-    job = Job(source="linkedin", id="1", title=case.job, company="Empresa Modelo")
     details = JobDetails(
         description=f"{case.job}. {case.person.work} Requisitos: {case.person.skills}.", seniority=case.label
     )
     resume = parse_resume(_resume(case.person, case.levels))
     assessor = JobAssessor(chat, resume)
     scores: list[int | None] = []
-    for _ in range(RUNS):
+    for run in range(RUNS):
+        # Another id each time: `assess` keeps the score of a job.
+        job = Job(source="linkedin", id=str(run + 1), title=case.job, company="Empresa Modelo")
         try:
-            # Not `assess`, which keeps the first score.
-            result = await assessor.score_resume(job, details, resume)
+            result = await assessor.assess(job, details)
         except AppError as e:
             if e.kind is not ErrorKind.unusable_reply:
                 raise
