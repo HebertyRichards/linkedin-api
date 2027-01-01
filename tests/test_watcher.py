@@ -1180,21 +1180,31 @@ class _Refusing(FakeSource):
 
 
 @pytest.mark.parametrize("read", ["digest_now", "cycle"])
-async def test_a_refused_page_goes_after_the_others_on_the_next_read(read: str) -> None:
+async def test_a_page_refused_twice_goes_after_the_others(read: str) -> None:
     jobs = [job(n) for n in range(1, 7)]
     source = _Refusing(jobs, {jobs[1].key, jobs[3].key})
     email, store = FakeNotifier("email"), SeenStore(None)
     store.add_baseline("linkedin|python|brazil")
     watcher = make_watcher(source, [email], store=store)
 
-    sent = []
-    for _ in range(3):
+    for _ in range(5):  # each refused page stops two reads
         await getattr(watcher, read)()
-        sent.append({key for message in email.sent for key in message.keys})
 
-    others = {job.key for job in jobs} - source.refused
-    assert sent == [{jobs[0].key}, {jobs[0].key, jobs[2].key}, others]
+    assert {key for message in email.sent for key in message.keys} == {job.key for job in jobs} - source.refused
     assert not any(store.is_seen(key) for key in source.refused)  # it waits: never given up for a block
+
+
+async def test_a_page_refused_once_keeps_its_place() -> None:
+    """Behind the others, a job that met a passing 403 would wait for days: a digest stops at the first good round."""
+    jobs = [job(n) for n in range(1, 4)]
+    source = _Refusing(jobs, {jobs[0].key})
+    watcher = make_watcher(source, [FakeNotifier("email")])
+
+    await watcher.digest_now()
+    source.refused.clear()
+    await watcher.digest_now()
+
+    assert source.detail_calls == [jobs[0].key, *(j.key for j in jobs)]
 
 
 async def test_a_source_that_refuses_every_page_for_a_while_loses_no_job() -> None:
@@ -1216,11 +1226,9 @@ async def test_a_refused_page_does_not_leave_the_list_without_scores() -> None:
     jobs = [job(n) for n in range(1, 6)]
     watcher = make_watcher(_Refusing(jobs, {jobs[1].key}), [FakeNotifier("email")])
 
-    first, second = await watcher.list_now(), await watcher.list_now()
+    lists = [await watcher.list_now() for _ in range(3)]
 
-    assert first is not None and second is not None
-    assert (first.shown, first.scored) == (5, 1)
-    assert (second.shown, second.scored) == (5, 4)
+    assert [(done.shown, done.scored) for done in lists if done] == [(5, 1), (5, 1), (5, 4)]
 
 
 async def test_a_refused_page_keeps_its_turn_among_the_other_sources() -> None:
@@ -1232,6 +1240,7 @@ async def test_a_refused_page_keeps_its_turn_among_the_other_sources() -> None:
         None, [FakeNotifier("email")], sources=[linkedin, FakeSource([gupy], name="gupy")], assessor=low
     )
 
+    await watcher.list_now()
     await watcher.list_now()
     linkedin.detail_calls.clear()
     await watcher.list_now()

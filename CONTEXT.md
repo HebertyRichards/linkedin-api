@@ -48,9 +48,9 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** com a IA fora, a cota esgotada ou a página da vaga indisponível, a vaga não sai nem é marcada: o próximo
   ciclo ou resumo dá a nota. Uma página que falha 3 vezes sem bloqueio (quebrada) é desistida e marcada. Um bloqueio
-  nunca faz desistir da vaga; se foi um 403, na próxima leitura ela vai depois das outras da mesma fonte. Quando só o
-  currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado indisponível", sem anexo, é só para
-  quando nem o padrão pôde ser gerado, ou quando a vaga já tem nota e a página está fora na hora do envio.
+  nunca faz desistir da vaga; a partir do segundo 403, ela vai depois das outras da mesma fonte. Quando só o
+  currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado indisponível", sem anexo,
+  é só para quando nem o padrão pôde ser gerado, ou quando a vaga já tem nota e a página está fora na hora do envio.
   Resposta inválida (a IA respondeu, mas não com o JSON pedido) não é IA fora:
   - o 400 de JSON inválido ou cortado ganha uma nova tentativa no mesmo modelo; depois dela, ou num 200 com JSON
     inválido, a reserva responde, quando configurada;

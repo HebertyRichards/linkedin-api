@@ -51,6 +51,8 @@ _MAX_JOB_FAILURES = 3
 # Bound for each failure count and for the refused pages; past it they are forgotten (worst case a broken page gets 3
 # more tries).
 _FAILURES_LIMIT = 1000
+# The first 403 of a page may be passing, or of the whole site: only from this one on does the job lose its place.
+_REFUSALS_TO_GO_LAST = 2
 _ANY_BUT_ONSITE = WorkplaceFilter()
 # The seconds back that a read asks for, by source and search (None: any date).
 _Window = Callable[[Source, str], int | None]
@@ -182,7 +184,7 @@ class Watcher:
         self._clock = clock
         self._page_failures: dict[str, int] = {}
         self._reply_failures: dict[str, int] = {}
-        self._refused_pages: dict[str, None] = {}  # jobs whose page was a 403, the last one refused at the end
+        self._refused_pages: dict[str, int] = {}  # job key -> 403s of its page, the last one refused at the end
         self._failing_since: dict[Source, datetime] = {}
         self._down_alert_sent: set[Source] = set()
         self._next_search: dict[Source, int] = {}  # where each source's next read starts (BR-024)
@@ -377,11 +379,12 @@ class Watcher:
         return DigestResult(len(batch.jobs), checked, len(pending), complete, silent, waiting)
 
     def _refused_last(self, jobs: Iterable[Job]) -> list[Job]:
-        """The same turns for each source, but a job whose page was refused goes after the others of its source: a page
-        the site always refuses would stop the source at the same place on every run. It is never given up: the refusal
-        may be of the whole site."""
+        """The same turns for each source, but a job whose page keeps being refused goes after the others of its
+        source: a page the site always refuses would stop the source at the same place on every run. It is never given
+        up: the refusal may be of the whole site."""
         listed = list(jobs)
-        refused_at = {key: n for n, key in enumerate(self._refused_pages, start=1)}
+        refused = [key for key, times in self._refused_pages.items() if times >= _REFUSALS_TO_GO_LAST]
+        refused_at = {key: n for n, key in enumerate(refused, start=1)}
         by_source: dict[Source, list[Job]] = {}
         for job in sorted(listed, key=lambda job: refused_at.get(job.key, 0)):
             by_source.setdefault(job.source, []).append(job)
@@ -579,10 +582,10 @@ class Watcher:
             if e.blocked:
                 pages.blocked.add(job.source)
                 if e.kind is ErrorKind.forbidden:  # a rate limit or an open breaker says nothing about this page
-                    self._refused_pages.pop(job.key, None)
+                    times = self._refused_pages.pop(job.key, 0) + 1
                     if len(self._refused_pages) >= _FAILURES_LIMIT:
                         self._refused_pages.clear()
-                    self._refused_pages[job.key] = None
+                    self._refused_pages[job.key] = times
             return None
         self._refused_pages.pop(job.key, None)
         return details
