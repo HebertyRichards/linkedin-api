@@ -47,9 +47,10 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-002: Vaga sem nota espera
 
 - **Rule:** com a IA fora, a cota esgotada ou a página da vaga indisponível, a vaga não sai nem é marcada: o próximo
-  ciclo ou resumo dá a nota. Uma página que falha 3 vezes sem bloqueio (quebrada) é desistida e marcada. Quando só
-  o currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado indisponível", sem anexo, é
-  só para quando nem o padrão pôde ser gerado, ou quando a vaga já tem nota e a página está fora na hora do envio.
+  ciclo ou resumo dá a nota. Uma página que falha 3 vezes sem bloqueio (quebrada) é desistida e marcada. Um bloqueio
+  nunca faz desistir da vaga; se foi um 403, na próxima leitura ela vai depois das outras da mesma fonte. Quando só o
+  currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado indisponível", sem anexo, é só para
+  quando nem o padrão pôde ser gerado, ou quando a vaga já tem nota e a página está fora na hora do envio.
   Resposta inválida (a IA respondeu, mas não com o JSON pedido) não é IA fora:
   - o 400 de JSON inválido ou cortado ganha uma nova tentativa no mesmo modelo; depois dela, ou num 200 com JSON
     inválido, a reserva responde, quando configurada;
@@ -59,9 +60,10 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
     IA fora, mesmo que venha com um pedaço de texto;
   - no currículo ajustado, na segunda nota ou na tradução, a resposta inválida nunca descarta a vaga.
 - **Why:** mandar vaga sem nota volta a encher o canal de ruído; uma página quebrada, ou uma vaga que sempre provoca
-  resposta inválida, não pode ocupar todo resumo.
-- **Enforced in:** `Watcher._assess` e `_MAX_JOB_FAILURES` em `app/services/watcher.py`; `ChatClient` e `FallbackChat` em
-  `app/services/llm.py`; `RESUME_DOWN` em `app/services/messages.py`.
+  resposta inválida, não pode ocupar todo resumo. Um bloqueio pode ser do site inteiro, e desistir perderia vaga boa;
+  mas pode ser de uma página só, que na frente prenderia as outras da fonte a cada leitura.
+- **Enforced in:** `Watcher._assess`, `Watcher._refused_last` e `_MAX_JOB_FAILURES` em `app/services/watcher.py`;
+  `ChatClient` e `FallbackChat` em `app/services/llm.py`; `RESUME_DOWN` em `app/services/messages.py`.
 - **Exceptions:** none
 
 ### BR-003: Vaga é marcada como vista só depois que um canal aceitou
@@ -426,8 +428,8 @@ Números que o código segue; mudar um deles é mudar uma regra.
 
 | Dependência | Breaker abre após | Fica aberto | Observação |
 |---|---|---|---|
-| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 429 ou 999 abre na hora; respeita `Retry-After`, em segundos ou em data, até o limite de 60 min |
-| Gupy, Remotar, Himalayas, Workable, Sólides | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
+| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 403, 429 ou 999 abre na hora; respeita `Retry-After`, em segundos ou em data, até o limite de 60 min |
+| Gupy, Remotar, Himalayas, Workable, Sólides, InfoJobs | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
 | IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado; JSON inválido do modelo (200 ou 400) não é falha; erro do provedor dentro de um 200 é |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |
 | Evolution | 5 falhas | 30 s | sem idempotência: repete só se a conexão falhou antes do envio, em 429 ou em 5xx; com `Retry-After` acima de 30 s, a reserva assume |
@@ -436,8 +438,11 @@ Números que o código segue; mudar um deles é mudar uma regra.
 - Ciclo a cada `POLL_INTERVAL_SECONDS` (padrão 1800, mínimo 60), com ±20% de variação.
 - Canais: até 2 novas tentativas, com espera crescente, só em erro de rede, 429 ou 5xx; nunca em timeout de leitura
   da Evolution ou do Telegram, que pode duplicar a mensagem.
-- Cada falha de canal tem um id, `serviço.tipo` (`email.unauthorized`), do catálogo em `app/errors.py` (ADR 0018). O
-  tipo decide se a chamada é repetida e se o log é erro ou aviso, e o relatório do dia (BR-023) conta cada id à parte.
+- Cada falha de canal ou de fonte tem um id, `serviço.tipo` (`email.unauthorized`, `linkedin.rate_limited`), do catálogo
+  em `app/errors.py` (ADR 0018), e o relatório do dia (BR-023) conta cada id à parte. No canal, o tipo decide se a
+  chamada é repetida e se o log é erro ou aviso.
+- Na fonte, três tipos são bloqueio e param a leitura dela (BR-024): `rate_limited` (429 ou 999), `forbidden` (403) e
+  `circuit_open`. Um 401, um 5xx, a rede ou uma página em outro formato (`layout_changed`) é falha comum.
 - Descrição cortada em 6.000 caracteres antes da IA; notas guardadas em memória para até 500 vagas e currículos
   ajustados para até 100, para uma nova tentativa não gastar cota.
 

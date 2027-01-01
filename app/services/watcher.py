@@ -4,11 +4,11 @@ import itertools
 import logging
 import random
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from app.errors import CircuitOpenError, SourceUnavailableError, UnusableReplyError
+from app.errors import AppError, ErrorKind, UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails, PendingCause, Source
 from app.services.assessor import Assessor
 from app.services.dispatcher import Dispatcher
@@ -48,7 +48,8 @@ LIST_SIZE = 20
 # A job page failing this many times without a block (broken page), or a job whose score reply is invalid JSON this
 # many times, is given up: marked as seen, never sent.
 _MAX_JOB_FAILURES = 3
-# Bound for each failure count; past it they are forgotten (worst case a broken page gets 3 more tries).
+# Bound for each failure count and for the refused pages; past it they are forgotten (worst case a broken page gets 3
+# more tries).
 _FAILURES_LIMIT = 1000
 _ANY_BUT_ONSITE = WorkplaceFilter()
 # The seconds back that a read asks for, by source and search (None: any date).
@@ -119,9 +120,9 @@ def _log_pending(pending: Sequence[tuple[Job, PendingCause]]) -> None:
         )
 
 
-def _failure(error: SourceUnavailableError, position: str) -> str:
-    """The error and where in the read it came; an open breaker has no position: nothing was asked."""
-    return str(error) if isinstance(error, CircuitOpenError) else f"{error} ({position})"
+def _position(error: AppError, position: str) -> str:
+    """Where in the read the error came, to follow it in the log; none for an open breaker: nothing was asked."""
+    return "" if error.kind is ErrorKind.circuit_open else f" ({position})"
 
 
 def _given_up(job: Job, failures: dict[str, int], what: str) -> bool:
@@ -181,6 +182,7 @@ class Watcher:
         self._clock = clock
         self._page_failures: dict[str, int] = {}
         self._reply_failures: dict[str, int] = {}
+        self._refused_pages: dict[str, None] = {}  # jobs whose page was a 403, the last one refused at the end
         self._failing_since: dict[Source, datetime] = {}
         self._down_alert_sent: set[Source] = set()
         self._next_search: dict[Source, int] = {}  # where each source's next read starts (BR-024)
@@ -234,7 +236,7 @@ class Watcher:
                         new.setdefault(job.key, job)
 
         # Only after the delivery: a worker stopped before it, or with every channel down, reads these jobs again.
-        if (not new or await self._notify(list(new.values()), now)) and answered_ids:
+        if (not new or await self._notify(self._refused_last(new.values()), now)) and answered_ids:
             self._store.set_last_read(answered_ids, now)
             state_changed = True
         if self._store.prune(now) or state_changed:
@@ -299,7 +301,7 @@ class Watcher:
             scores: dict[str, Assessment] = {}
             closed: list[str] = []
             pages = _Pages()
-            for job in _interleaved(answered):
+            for job in self._refused_last(_interleaved(answered)):
                 if len(listed) == LIST_SIZE:
                     break
                 self._heartbeat()  # 20 job pages and scores can take long: the watchdog must not see a stall
@@ -334,7 +336,7 @@ class Watcher:
         answered, silent = await self._read_every_source(DIGEST_WINDOW_SECONDS, only)
         if not answered:
             return None
-        unseen = [job for job in _interleaved(answered) if not self._store.is_seen(job.key)]
+        unseen = self._refused_last(job for job in _interleaved(answered) if not self._store.is_seen(job.key))
         queue = unseen
         pages = _Pages()
         batch = _Batch([])
@@ -373,6 +375,18 @@ class Watcher:
         waiting = frozenset(job.source for job in pending)
         complete = not silent and not waiting
         return DigestResult(len(batch.jobs), checked, len(pending), complete, silent, waiting)
+
+    def _refused_last(self, jobs: Iterable[Job]) -> list[Job]:
+        """The same turns for each source, but a job whose page was refused goes after the others of its source: a page
+        the site always refuses would stop the source at the same place on every run. It is never given up: the refusal
+        may be of the whole site."""
+        listed = list(jobs)
+        refused_at = {key: n for n, key in enumerate(self._refused_pages, start=1)}
+        by_source: dict[Source, list[Job]] = {}
+        for job in sorted(listed, key=lambda job: refused_at.get(job.key, 0)):
+            by_source.setdefault(job.source, []).append(job)
+        turns = {source: iter(own) for source, own in by_source.items()}
+        return [next(turns[job.source]) for job in listed]
 
     def _can_score(self, job: Job, pages: _Pages) -> bool:
         """False: its source blocked a page in this run or the LLM is down, so opening its page would be for nothing."""
@@ -451,13 +465,16 @@ class Watcher:
             try:
                 window_seconds = window(source.name, keywords)
                 jobs = await source.fetch_recent(keywords, self._location, window_seconds=window_seconds)
-            except SourceUnavailableError as e:
-                failure = _failure(e, f"request {source.requests - sent_before} of this read")
-                logger.warning("%s search '%s' failed: %s", source.name, keywords, failure)
+            except AppError as e:
+                if e.service != source.name:
+                    raise
+                position = _position(e, f"request {source.requests - sent_before} of this read")
+                # The error itself, not its text: the daily report counts by its id.
+                logger.warning("%s search '%s' failed: %s%s", source.name, keywords, e, position)
                 if e.blocked:
                     if turn:
                         self._next_search[source.name] = index
-                    elif not isinstance(e, CircuitOpenError):
+                    elif e.kind is not ErrorKind.circuit_open:
                         self._next_search[source.name] = (index + 1) % len(self._searches)
                     break
                 continue
@@ -553,13 +570,22 @@ class Watcher:
             await asyncio.sleep(random.uniform(*self._job_page_spacing))  # noqa: S311
         pages.fetched[job.source] += 1
         try:
-            return await source.fetch_details(job)
-        except SourceUnavailableError as e:
-            failure = _failure(e, f"page {pages.fetched[job.source]} of this run")
-            logger.warning("Job page of %s unavailable: %s", job.key, failure)
+            details = await source.fetch_details(job)
+        except AppError as e:
+            if e.service != job.source:
+                raise
+            position = _position(e, f"page {pages.fetched[job.source]} of this run")
+            logger.warning("Job page of %s unavailable: %s%s", job.key, e, position)
             if e.blocked:
                 pages.blocked.add(job.source)
+                if e.kind is ErrorKind.forbidden:  # a rate limit or an open breaker says nothing about this page
+                    self._refused_pages.pop(job.key, None)
+                    if len(self._refused_pages) >= _FAILURES_LIMIT:
+                        self._refused_pages.clear()
+                    self._refused_pages[job.key] = None
             return None
+        self._refused_pages.pop(job.key, None)
+        return details
 
     async def _notify(self, jobs: list[Job], now: datetime) -> bool:
         """False: every channel is down, and the jobs left are not marked as seen."""

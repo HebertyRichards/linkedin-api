@@ -15,9 +15,9 @@ from urllib.parse import quote, urlsplit
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.errors import SourceUnavailableError
+from app.errors import AppError
 from app.schemas.job import Job, JobDetails, Source
-from app.sources.base import Listed, TermSearchSource
+from app.sources.base import Listed, TermSearchSource, layout_changed
 from app.utils.place import BRAZIL, in_place, plain
 
 logger = logging.getLogger(__name__)
@@ -105,17 +105,17 @@ def parse_job_list(page: str) -> list[object]:
     with a challenge: that raises, so it counts as a source failure instead of passing for "no new jobs"."""
     match = _NEXT_DATA.search(page)
     if match is None:
-        raise SourceUnavailableError("page without __NEXT_DATA__: layout changed or a challenge page")
+        raise layout_changed("gupy", "page without __NEXT_DATA__")
     try:
         data: object = json.loads(match.group(1))
     except ValueError:
-        raise SourceUnavailableError("unreadable __NEXT_DATA__: layout changed") from None
+        raise layout_changed("gupy", "unreadable __NEXT_DATA__") from None
     for key in _JOB_LIST_PATH:
         if not isinstance(data, dict):
             break
         data = data.get(key)
     if not isinstance(data, list):
-        raise SourceUnavailableError("no job list in __NEXT_DATA__: layout changed")
+        raise layout_changed("gupy", "no job list in __NEXT_DATA__")
     return data
 
 
@@ -129,7 +129,7 @@ class GupyPortalSource(TermSearchSource):
         response = await self._get(SEARCH_URL.format(term=quote(term, safe="")), headers=_HEADERS)
         try:
             return parse_job_list(response.text)
-        except SourceUnavailableError:
+        except AppError:
             self._breaker.record_failure()
             raise
 
@@ -141,7 +141,7 @@ class GupyPortalSource(TermSearchSource):
             return None
         try:
             raw_jobs = await self._fetch_term(job.title, None)
-        except SourceUnavailableError as e:
+        except AppError as e:
             logger.warning("Gupy lookup of %s failed: %s", job.key, e)
             return None
         self._breaker.record_success()

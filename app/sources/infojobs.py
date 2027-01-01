@@ -12,10 +12,10 @@ from html.parser import HTMLParser
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from app.errors import CircuitOpenError, SourceUnavailableError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import Job, JobDetails, Source
 from app.services.workplace import STATES
-from app.sources.base import JSON_HEADERS, TIMEOUT_SECONDS, Listed, TermSearchSource
+from app.sources.base import JSON_HEADERS, TIMEOUT_SECONDS, Listed, TermSearchSource, layout_changed, refused
 from app.utils.local_time import end_of_next_day
 from app.utils.place import in_place
 
@@ -177,10 +177,10 @@ class InfoJobsSource(TermSearchSource):
         """The whole description, or a closed job when the page says it is gone (with a 200). An error here is of this
         job only: it must not stop the search."""
         if not self._breaker.allow():
-            raise CircuitOpenError
+            raise AppError(self.name, ErrorKind.circuit_open)
         response = await self._answer(self._client.get(job.url, headers=_HEADERS, timeout=TIMEOUT_SECONDS))
         if response.status_code != 200:
-            raise SourceUnavailableError(f"status {response.status_code}")
+            raise refused(self.name, response)
         return _details(response)
 
 
@@ -193,4 +193,4 @@ def _details(response: httpx.Response) -> JobDetails:
     try:
         return JobDetails(description="".join(parser.text))
     except ValidationError:
-        raise SourceUnavailableError("job page without a description: layout changed") from None
+        raise layout_changed("infojobs", "job page without a description") from None

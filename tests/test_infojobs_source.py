@@ -7,7 +7,7 @@ from html import escape
 import httpx
 import pytest
 
-from app.errors import SourceUnavailableError
+from app.errors import AppError
 from app.schemas.job import Job
 from app.services.workplace import WorkplaceFilter
 from app.sources.infojobs import InfoJobsSource
@@ -199,7 +199,7 @@ async def test_only_the_day_of_the_list_counts_because_its_hour_has_no_am_or_pm(
 )
 async def test_a_list_where_no_job_is_recognized_is_a_failure(broken: dict[str, str]) -> None:
     async with Site(lambda _: results(card("1", **broken), card("2", **broken))).client() as client:
-        with pytest.raises(SourceUnavailableError, match="no job recognized"):
+        with pytest.raises(AppError, match="no job recognized"):
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -213,10 +213,10 @@ async def test_a_page_with_no_job_and_no_empty_notice_is_a_failure_and_opens_the
     async with site.client() as client:
         infojobs = source(client)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError, match="layout changed") as failed:
+            with pytest.raises(AppError, match="layout_changed") as failed:
                 await infojobs.fetch_recent("python", "Brazil", window_seconds=3600)
             assert not failed.value.blocked
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await infojobs.fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -227,15 +227,15 @@ async def test_a_block_opens_the_circuit(status: int, where: str) -> None:
     job = Job(id="1", title="Dev", source="infojobs")
     async with site.client() as client:
         infojobs = source(client)
-        with pytest.raises(SourceUnavailableError) as blocked:
+        with pytest.raises(AppError) as blocked:
             if where == "search":
                 await infojobs.fetch_recent("python OR java", "Brazil", window_seconds=3600)
             else:
                 await infojobs.fetch_details(job)
         assert blocked.value.blocked and blocked.value.retry_after == 120
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await infojobs.fetch_recent("python", "Brazil", window_seconds=3600)
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await infojobs.fetch_details(job)
 
     assert len(site.requests) == 1
@@ -246,7 +246,7 @@ async def test_a_timeout_is_a_failure() -> None:
         raise httpx.ReadTimeout("timed out")
 
     async with Site(slow).client() as client:
-        with pytest.raises(SourceUnavailableError, match="network error: ReadTimeout") as failed:
+        with pytest.raises(AppError, match="network: ReadTimeout") as failed:
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
     assert not failed.value.blocked
@@ -286,7 +286,7 @@ async def test_a_job_page_that_fails_does_not_stop_the_source(answer: httpx.Resp
     async with site.client() as client:
         infojobs = source(client)
         for _ in range(4):
-            with pytest.raises(SourceUnavailableError) as failed:
+            with pytest.raises(AppError) as failed:
                 await infojobs.fetch_details(Job(id="7", title="Dev", source="infojobs"))
             assert not failed.value.blocked
         assert len(await infojobs.fetch_recent("python", "Brazil", window_seconds=3600)) == 1

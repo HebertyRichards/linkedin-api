@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from app.errors import SourceUnavailableError
+from app.errors import AppError
 from app.schemas.job import Job
 from app.sources.remotar import RemotarSource
 
@@ -139,14 +139,14 @@ async def test_invalid_jobs_are_skipped_and_valid_ones_remain() -> None:
 async def test_answer_where_no_job_is_recognized_is_a_failure() -> None:
     # A renamed field makes every item invalid: that is a layout change, not "no new jobs".
     async with serving(page(item(1, createdAt=None), item(2, createdAt=None))) as client:
-        with pytest.raises(SourceUnavailableError, match="no job recognized"):
+        with pytest.raises(AppError, match="no job recognized"):
             await source(client).fetch_recent("react", "Brazil", window_seconds=3600)
 
 
 async def test_answer_where_no_job_has_a_description_is_a_failure() -> None:
     # The description renamed or gone: every job would be scored without its text, so it is a layout change.
     async with serving(page(item(1, description=None), item(2, description="<p> </p>"))) as client:
-        with pytest.raises(SourceUnavailableError, match="no job description"):
+        with pytest.raises(AppError, match="no job description"):
             await source(client).fetch_recent("react", "Brazil", window_seconds=3600)
 
 
@@ -159,11 +159,11 @@ async def test_block_answer_opens_the_circuit() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         remotar = source(client)
-        with pytest.raises(SourceUnavailableError) as blocked:
+        with pytest.raises(AppError) as blocked:
             await remotar.fetch_recent("react OR next.js", "Brazil", window_seconds=3600)
         assert blocked.value.blocked
         assert blocked.value.retry_after == 120
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await remotar.fetch_recent("react", "Brazil", window_seconds=3600)
 
     assert len(requests) == 1
@@ -171,7 +171,7 @@ async def test_block_answer_opens_the_circuit() -> None:
 
 async def test_forbidden_is_a_block_too() -> None:
     async with serving("", status=403) as client:
-        with pytest.raises(SourceUnavailableError, match="blocked") as blocked:
+        with pytest.raises(AppError, match="forbidden") as blocked:
             await source(client).fetch_recent("react", "Brazil", window_seconds=3600)
 
     assert blocked.value.blocked
@@ -182,10 +182,10 @@ async def test_server_error_is_a_failure_not_a_block() -> None:
     async with serving("", status=502) as client:
         remotar = source(client)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError, match="status 502") as failed:
+            with pytest.raises(AppError, match="status 502") as failed:
                 await remotar.fetch_recent("react", "Brazil", window_seconds=3600)
             assert not failed.value.blocked
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await remotar.fetch_recent("react", "Brazil", window_seconds=3600)
 
 
@@ -194,7 +194,7 @@ async def test_network_error_is_a_failure() -> None:
         raise httpx.ConnectTimeout("timed out", request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(SourceUnavailableError, match="network error: ConnectTimeout") as failed:
+        with pytest.raises(AppError, match="network: ConnectTimeout") as failed:
             await source(client).fetch_recent("react", "Brazil", window_seconds=3600)
 
     assert not failed.value.blocked
@@ -209,10 +209,10 @@ async def test_answer_without_the_job_list_is_a_failure(body: str) -> None:
     async with serving(body) as client:
         remotar = source(client)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError, match="layout changed") as failed:
+            with pytest.raises(AppError, match="layout_changed") as failed:
                 await remotar.fetch_recent("react", "Brazil", window_seconds=3600)
             assert not failed.value.blocked
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await remotar.fetch_recent("react", "Brazil", window_seconds=3600)
 
 
@@ -243,7 +243,7 @@ async def test_details_come_from_the_search_without_a_request() -> None:
         remotar = source(client)
         jobs = await remotar.fetch_recent("react", "Brazil", window_seconds=3600)
         details = [await remotar.fetch_details(job) for job in jobs]
-        with pytest.raises(SourceUnavailableError) as missing:
+        with pytest.raises(AppError) as missing:
             await remotar.fetch_details(Job(id="99", title="Not searched", source="remotar"))
 
     assert details[0].description == (
@@ -253,5 +253,6 @@ async def test_details_come_from_the_search_without_a_request() -> None:
     # Scored on its title (low, so dropped) instead of failing its page until it is given up unseen.
     assert details[2].description == "Desenvolvedor React"
     assert [d.closed for d in details] == [False, False, False, True, True, True, False]
+    assert missing.value.id == "remotar.details_missing"
     assert not missing.value.blocked
     assert len(requests) == 1

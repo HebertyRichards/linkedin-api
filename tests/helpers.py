@@ -7,7 +7,7 @@ from pydantic import SecretStr
 
 from app.channels.base import Attachment, Message
 from app.config.settings import Channel, Settings
-from app.errors import SourceUnavailableError, UnusableReplyError
+from app.errors import AppError, UnusableReplyError
 from app.schemas.job import Assessment, Job, JobDetails, PendingCause, Source, Workplace
 from app.schemas.resume import TailoredResume
 from app.services.dispatcher import Dispatcher
@@ -160,8 +160,8 @@ class FakeSource:
 
     def __init__(
         self,
-        results: list[list[Job] | SourceUnavailableError],
-        details: JobDetails | SourceUnavailableError = DETAILS,
+        results: list[list[Job] | AppError],
+        details: JobDetails | AppError = DETAILS,
         *,
         name: Source = "linkedin",
     ) -> None:
@@ -177,7 +177,7 @@ class FakeSource:
     async def fetch_details(self, job: Job) -> JobDetails:
         self.detail_calls.append(job.key)
         self.requests += 1
-        if isinstance(self.details, SourceUnavailableError):
+        if isinstance(self.details, AppError):
             raise self.details
         return self.details
 
@@ -186,7 +186,7 @@ class FakeSource:
         self.calls += 1
         self.requests += 1
         self.windows.append(window_seconds)
-        if isinstance(result, SourceUnavailableError):
+        if isinstance(result, AppError):
             raise result
         return result
 

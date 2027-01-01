@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from app.errors import CircuitOpenError, SourceUnavailableError
+from app.errors import AppError
 from app.sources.linkedin_guest import LinkedInGuestSource, parse_cards, parse_details
 from tests.helpers import card, job
 
@@ -51,20 +51,23 @@ async def test_no_window_searches_jobs_of_any_date() -> None:
     assert "f_AL" not in requests[0].url.params
 
 
-async def test_block_answer_opens_the_circuit() -> None:
+@pytest.mark.parametrize("status", [403, 429, 999])
+async def test_block_answer_opens_the_circuit(status: int) -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(429, headers={"Retry-After": "120"})
+        return httpx.Response(status, headers={"Retry-After": "120"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         source = LinkedInGuestSource(client, page_delay=0)
-        with pytest.raises(SourceUnavailableError) as blocked:
+        with pytest.raises(AppError) as blocked:
             await source.fetch_recent("python", "Brazil", window_seconds=3600)
+        kind = "forbidden" if status == 403 else "rate_limited"
         assert blocked.value.blocked
+        assert (blocked.value.id, blocked.value.status) == (f"linkedin.{kind}", status)
         assert blocked.value.retry_after == 120
-        with pytest.raises(CircuitOpenError):
+        with pytest.raises(AppError, match="circuit_open"):
             await source.fetch_recent("python", "Brazil", window_seconds=3600)
 
     assert len(requests) == 1
@@ -87,10 +90,10 @@ async def test_page_without_a_usable_card_is_a_failure(body: str) -> None:
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, text=body))) as client:
         source = LinkedInGuestSource(client, page_delay=0)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError, match="markup changed"):
+            with pytest.raises(AppError, match="layout_changed"):
                 await source.fetch_recent("python", "Brazil", window_seconds=3600)
         # Three failures open the circuit, so a broken page is not requested every cycle.
-        with pytest.raises(CircuitOpenError):
+        with pytest.raises(AppError, match="circuit_open"):
             await source.fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -147,20 +150,21 @@ def test_job_page_says_when_the_application_is_outside_linkedin() -> None:
 
 
 def test_job_page_without_description_is_a_failure() -> None:
-    with pytest.raises(SourceUnavailableError, match="without a description"):
+    with pytest.raises(AppError, match="without a description"):
         parse_details("<html><body><h1>Let's do a quick security check</h1></body></html>")
 
 
-async def test_job_page_block_opens_the_circuit_for_the_search_too() -> None:
+@pytest.mark.parametrize("status", [403, 429, 999])
+async def test_job_page_block_opens_the_circuit_for_the_search_too(status: int) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(429, headers={"Retry-After": "120"})
+        return httpx.Response(status, headers={"Retry-After": "120"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         source = LinkedInGuestSource(client, page_delay=0)
-        with pytest.raises(SourceUnavailableError) as blocked:
+        with pytest.raises(AppError) as blocked:
             await source.fetch_details(job(1))
         assert blocked.value.blocked
-        with pytest.raises(CircuitOpenError):
+        with pytest.raises(AppError, match="circuit_open"):
             await source.fetch_recent("python", "Brazil", window_seconds=3600)
 
 

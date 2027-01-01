@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from app.errors import SourceUnavailableError
+from app.errors import AppError
 from app.schemas.job import Job
 from app.sources.gupy_portal import GupyPortalSource
 from app.utils.search_query import search_terms
@@ -162,14 +162,14 @@ async def test_invalid_jobs_are_skipped_and_valid_ones_remain() -> None:
 async def test_page_where_no_job_is_recognized_is_a_failure() -> None:
     # A renamed field makes every item invalid: that is a layout change, not "no new jobs".
     async with serving(page(item(1, publishedDate=None), item(2, publishedDate=None))) as client:
-        with pytest.raises(SourceUnavailableError, match="no job recognized"):
+        with pytest.raises(AppError, match="no job recognized"):
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
 
 async def test_page_where_no_job_has_a_description_is_a_failure() -> None:
     # The description renamed or gone: every job would be scored on its title alone, so it is a layout change.
     async with serving(page(item(1, description=None), item(2, description=""))) as client:
-        with pytest.raises(SourceUnavailableError, match="no job description"):
+        with pytest.raises(AppError, match="no job description"):
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -195,11 +195,11 @@ async def test_block_answer_opens_the_circuit() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         gupy = source(client)
-        with pytest.raises(SourceUnavailableError) as blocked:
+        with pytest.raises(AppError) as blocked:
             await gupy.fetch_recent("python OR django", "Brazil", window_seconds=3600)
         assert blocked.value.blocked
         assert blocked.value.retry_after == 120
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await gupy.fetch_recent("python", "Brazil", window_seconds=3600)
 
     assert len(requests) == 1
@@ -217,10 +217,10 @@ async def test_page_without_the_job_list_is_a_failure(body: str) -> None:
     async with serving(body) as client:
         gupy = source(client)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError, match="layout changed") as failed:
+            with pytest.raises(AppError, match="layout_changed") as failed:
                 await gupy.fetch_recent("python", "Brazil", window_seconds=3600)
             assert not failed.value.blocked
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await gupy.fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -249,7 +249,7 @@ async def test_details_come_from_the_search_without_a_request() -> None:
         details = await gupy.fetch_details(effective)
         closed = await gupy.fetch_details(legal_entity)
         title_only = await gupy.fetch_details(no_description)
-        with pytest.raises(SourceUnavailableError) as missing:
+        with pytest.raises(AppError) as missing:
             await gupy.fetch_details(Job(id="99", title="Not searched", source="gupy", site="acme"))
 
     assert (details.description, details.employment_type, details.closed) == (
@@ -260,6 +260,7 @@ async def test_details_come_from_the_search_without_a_request() -> None:
     assert (closed.employment_type, closed.closed) == ("Pessoa jurídica (PJ)", True)
     # Scored on its title (low, so dropped) instead of failing its page until it is given up unseen.
     assert title_only.description == "Desenvolvedor Python"
+    assert missing.value.id == "gupy.details_missing"
     assert not missing.value.blocked
     assert len(requests) == 1
 

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from app.errors import SourceUnavailableError
+from app.errors import AppError
 from app.schemas.job import Job
 from app.services.workplace import WorkplaceFilter
 from app.sources.solides import SolidesSource
@@ -189,7 +189,7 @@ async def test_jobs_with_letters_in_the_id_are_left_out_without_counting_as_a_fa
 async def test_an_answer_where_no_job_is_recognized_is_a_failure(broken: dict[str, object]) -> None:
     server = Server(lambda *_: jobs(item("1", **broken), item("2", **broken)))
     async with server.client() as client:
-        with pytest.raises(SourceUnavailableError, match="no job recognized"):
+        with pytest.raises(AppError, match="no job recognized"):
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -200,27 +200,33 @@ async def test_empty_search_is_zero_jobs_not_a_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "kind"),
     [
-        httpx.Response(200, json={"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": "Unknown tool"}}),
-        tool("Erro ao buscar vagas: HTTP 500", error=True),
-        tool({"vagas": []}, error=True),
-        tool("not json"),
-        tool({"total_vagas": 0}),
-        rpc({"content": []}),
-        httpx.Response(200, text="<html>Checking your browser</html>"),
+        (
+            httpx.Response(200, json={"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": "Unknown tool"}}),
+            "server_error",
+        ),
+        (tool("Erro ao buscar vagas: HTTP 500", error=True), "server_error"),
+        (tool({"vagas": []}, error=True), "server_error"),
+        (tool("not json"), "layout_changed"),
+        (tool({"total_vagas": 0}), "layout_changed"),
+        (rpc({"content": []}), "layout_changed"),
+        (httpx.Response(200, text="<html>Checking your browser</html>"), "layout_changed"),
     ],
     ids=["rpc-error", "tool-error", "tool-error-as-json", "not-json", "no-list", "no-content", "challenge-page"],
 )
-async def test_an_error_inside_a_200_search_is_a_failure_and_opens_the_circuit(answer: httpx.Response) -> None:
+async def test_an_error_inside_a_200_search_is_a_failure_and_opens_the_circuit(
+    answer: httpx.Response, kind: str
+) -> None:
     server = Server(lambda *_: answer)
     async with server.client() as client:
         solides = source(client)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError) as failed:
+            with pytest.raises(AppError) as failed:
                 await solides.fetch_recent("python", "Brazil", window_seconds=3600)
+            assert (failed.value.id, failed.value.status) == (f"solides.{kind}", 200)
             assert not failed.value.blocked
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await solides.fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -241,7 +247,7 @@ async def test_a_session_that_does_not_come_back_is_a_failure_and_the_next_read_
     server.expired = {"s1", "s2"}
     async with server.client() as client:
         solides = source(client)
-        with pytest.raises(SourceUnavailableError, match="status 404"):
+        with pytest.raises(AppError, match="status 404"):
             await solides.fetch_recent("python", "Brazil", window_seconds=3600)
         assert server.sessions == 2
         assert len(await solides.fetch_recent("python", "Brazil", window_seconds=3600)) == 1
@@ -253,7 +259,7 @@ async def test_a_session_refused_in_any_other_way_is_not_kept() -> None:
     async with server.client() as client:
         solides = source(client)
         await solides.fetch_recent("python", "Brazil", window_seconds=3600)
-        with pytest.raises(SourceUnavailableError, match="status 400"):
+        with pytest.raises(AppError, match="status 400"):
             await solides.fetch_recent("python", "Brazil", window_seconds=3600)
         await solides.fetch_recent("python", "Brazil", window_seconds=3600)
 
@@ -262,7 +268,7 @@ async def test_a_session_refused_in_any_other_way_is_not_kept() -> None:
 
 async def test_an_answer_without_a_session_is_a_failure() -> None:
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={}))) as client:
-        with pytest.raises(SourceUnavailableError, match="no session"):
+        with pytest.raises(AppError, match="no session"):
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -271,10 +277,10 @@ async def test_a_block_opens_the_circuit(status: int) -> None:
     server = Server(lambda *_: httpx.Response(status, headers={"Retry-After": "120"}))
     async with server.client() as client:
         solides = source(client)
-        with pytest.raises(SourceUnavailableError) as blocked:
+        with pytest.raises(AppError) as blocked:
             await solides.fetch_recent("python OR java", "Brazil", window_seconds=3600)
         assert blocked.value.blocked and blocked.value.retry_after == 120
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await solides.fetch_details(Job(id="1", title="Dev", source="solides"))
 
     assert len(server.calls) == 1
@@ -285,7 +291,7 @@ async def test_a_timeout_is_a_failure() -> None:
         raise httpx.ReadTimeout("timed out")
 
     async with Server(slow).client() as client:
-        with pytest.raises(SourceUnavailableError, match="network error: ReadTimeout") as failed:
+        with pytest.raises(AppError, match="network: ReadTimeout") as failed:
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
     assert not failed.value.blocked
@@ -324,7 +330,7 @@ async def test_a_job_whose_details_fail_does_not_stop_the_source(answer: httpx.R
     async with server.client() as client:
         solides = source(client)
         for _ in range(4):
-            with pytest.raises(SourceUnavailableError) as failed:
+            with pytest.raises(AppError) as failed:
                 await solides.fetch_details(Job(id="7", title="Dev", source="solides"))
             assert not failed.value.blocked
         assert len(await solides.fetch_recent("python", "Brazil", window_seconds=3600)) == 1
