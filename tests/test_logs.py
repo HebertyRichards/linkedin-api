@@ -17,6 +17,7 @@ from app.errors import AppError, ErrorKind, from_status
 from app.main import log_start
 from app.schemas.job import Job, JobDetails, PendingCause
 from app.schemas.resume import parse_resume
+from app.services.assessor import JobAssessor
 from app.services.dispatcher import Dispatcher
 from app.services.llm import FallbackChat
 from app.services.messages import job_message
@@ -292,9 +293,9 @@ async def test_the_jobs_a_digest_did_not_try_are_listed_too(caplog: pytest.LogCa
     assert listed == [j.key for j in jobs]
 
 
-@pytest.mark.parametrize("failure", [PendingCause.ai_quota, PendingCause.ai_error])
+@pytest.mark.parametrize("failure", [cause for cause in PendingCause if cause.name.startswith("ai_")])
 @pytest.mark.parametrize("down", [False, True], ids=["asked", "known-to-be-down"])
-async def test_a_job_the_ai_did_not_score_says_quota_or_error(
+async def test_a_job_the_ai_did_not_score_says_why(
     failure: PendingCause, down: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     assessor = FakeAssessor({})
@@ -322,6 +323,15 @@ def _in_an_hour() -> str:
 
 
 UNUSABLE = httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
+# What each provider answers to a wrong key: Gemini with a 400, inside a list.
+GROQ_KEY = httpx.Response(401, json={"error": {"message": "Invalid API Key", "code": "invalid_api_key"}})
+GEMINI_KEY = httpx.Response(
+    400, json=[{"error": {"code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT"}}]
+)
+WRONG_MODEL = httpx.Response(404, json={"error": {"message": "No model x", "code": "model_not_found"}})
+OTHER_400 = httpx.Response(
+    400, json=[{"error": {"code": 400, "message": "Trabalhou na Padaria Modelo", "status": "INVALID_ARGUMENT"}}]
+)
 
 
 @pytest.mark.parametrize(
@@ -330,12 +340,16 @@ UNUSABLE = httpx.Response(200, json={"choices": [{"message": {"content": "not js
         pytest.param(_quota(), PendingCause.ai_quota, 1, id="long-quota"),
         pytest.param(_quota(_in_an_hour()), PendingCause.ai_quota, 1, id="long-quota-as-a-date"),
         pytest.param(_quota("0"), PendingCause.ai_quota, 4, id="minute-quota-through-the-retries"),
-        pytest.param(httpx.Response(500), PendingCause.ai_error, 4, id="server-error"),
-        pytest.param(httpx.Response(401), PendingCause.ai_error, 1, id="refused"),
-        pytest.param(httpx.Response(200, json={"error": "x"}), PendingCause.ai_error, 1, id="error-inside-a-200"),
+        pytest.param(httpx.Response(500), PendingCause.ai_down, 4, id="server-error"),
+        pytest.param(httpx.Response(503, headers={"Retry-After": "3600"}), PendingCause.ai_down, 1, id="long-outage"),
+        pytest.param(httpx.Response(200, json={"error": "x"}), PendingCause.ai_down, 1, id="error-inside-a-200"),
+        pytest.param(GROQ_KEY, PendingCause.ai_key_refused, 1, id="groq-key"),
+        pytest.param(GEMINI_KEY, PendingCause.ai_key_refused, 1, id="gemini-key"),
+        pytest.param(WRONG_MODEL, PendingCause.ai_error, 1, id="wrong-model"),
+        pytest.param(OTHER_400, PendingCause.ai_error, 1, id="another-400"),
     ],
 )
-async def test_the_model_tells_a_quota_from_an_error(answer: httpx.Response, failure: PendingCause, calls: int) -> None:
+async def test_the_model_tells_why_it_gave_no_answer(answer: httpx.Response, failure: PendingCause, calls: int) -> None:
     asked: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -356,10 +370,8 @@ async def test_a_network_error_is_not_a_quota() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         chat = build_chat(client, model="m")
-        chat.failure = _other(PendingCause.ai_error)
         assert await chat.complete("system", "user", {}, _Ok) is None
-    failure: PendingCause = chat.failure
-    assert failure == PendingCause.ai_error
+    assert chat.failure == PendingCause.ai_down
 
 
 @pytest.mark.parametrize(
@@ -367,7 +379,7 @@ async def test_a_network_error_is_not_a_quota() -> None:
     [
         pytest.param(_quota(), httpx.Response(401), PendingCause.ai_quota, id="why-the-primary-is-out"),
         pytest.param(UNUSABLE, _quota(), PendingCause.ai_quota, id="the-primary-answered: why-the-fallback-is-out"),
-        pytest.param(httpx.Response(401), UNUSABLE, PendingCause.ai_error, id="only-the-fallback-answered"),
+        pytest.param(httpx.Response(401), UNUSABLE, PendingCause.ai_key_refused, id="only-the-fallback-answered"),
     ],
 )
 async def test_with_a_fallback_the_cause_is_of_the_model_that_was_down(
@@ -384,6 +396,56 @@ async def test_with_a_fallback_the_cause_is_of_the_model_that_was_down(
         chat.failure = _other(failure)
         assert await chat.complete("system", "user", {}, _Ok) is None
     assert chat.failure == failure
+
+
+@pytest.mark.parametrize(
+    ("answer", "level", "error"),
+    [
+        (GROQ_KEY, logging.ERROR, "llm.unauthorized: status 401: invalid_api_key"),
+        (GEMINI_KEY, logging.ERROR, "llm.unauthorized: status 400: INVALID_ARGUMENT"),
+        (WRONG_MODEL, logging.ERROR, "llm.rejected: status 404: model_not_found"),
+        (OTHER_400, logging.ERROR, "llm.rejected: status 400: INVALID_ARGUMENT"),
+        (httpx.Response(422, text="Padaria Modelo"), logging.ERROR, "llm.rejected: status 422"),
+        (
+            httpx.Response(400, json={"error": {"code": "Padaria Modelo"}}),
+            logging.ERROR,
+            "llm.rejected: status 400",
+        ),
+        (_quota(), logging.WARNING, "llm.rate_limited: status 429: retry after 3600s"),
+        (httpx.Response(502), logging.WARNING, "llm.server_error: status 502"),
+        (
+            httpx.Response(200, json={"error": {"message": "Padaria Modelo"}}),
+            logging.WARNING,
+            "llm.server_error: status 200: provider error in the answer",
+        ),
+    ],
+)
+async def test_the_ai_error_has_its_id_and_never_the_text_of_the_provider(
+    answer: httpx.Response, level: int, error: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(answer.status_code, headers=answer.headers, content=answer.content)
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        assert await build_chat(client, model="m").complete("system", "user", {}, _Ok) is None
+
+    assert [record.levelno for record in caplog.records if "LLM" in record.message] == [level]
+    assert lines(caplog, "LLM") == [f"LLM m unavailable: {error}"]
+    assert "Padaria" not in caplog.text
+
+
+async def test_an_unusable_reply_about_the_resume_is_told_apart_from_the_ai_down(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The question about the version numbers comes before the first score, and its bad reply is not the job's fault."""
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=UNUSABLE.content))
+    async with httpx.AsyncClient(transport=transport) as client:
+        assessor = JobAssessor(build_chat(client, model="m"), parse_resume(RESUME_YAML))
+        await make_watcher(FakeSource([[job(1)]]), [FakeNotifier("email")], assessor=assessor).digest_now()
+
+    assert lines(caplog, "wait for the next run") == [
+        f"AI reply unusable: 1 job(s) wait for the next run: {job(1).key}"
+    ]
 
 
 # --- a source down ---

@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from app.channels.base import Attachment
-from app.errors import UnusableReplyError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.schemas.resume import Contact, Resume, TailoredResume, parse_contact, parse_resume
 from app.services.assessor import JobAssessor, technology_names
@@ -486,9 +486,9 @@ async def test_a_tailored_resume_scored_below_the_base_one_goes_as_the_base_resu
         assert result.resume.habilidades[0] == "Kafka" and "ajustado: 55/100 (+0)" in message
 
 
-@pytest.mark.parametrize("error", [None, UnusableReplyError("not JSON")], ids=["down", "unusable"])
+@pytest.mark.parametrize("error", [None, AppError("llm", ErrorKind.unusable_reply)], ids=["down", "unusable"])
 async def test_a_tailored_resume_left_unscored_still_goes_without_the_second_score(
-    resume: Resume, contact: Contact, error: UnusableReplyError | None
+    resume: Resume, contact: Contact, error: AppError | None
 ) -> None:
     async def down(job: Job, details: JobDetails, scored: Resume) -> Assessment | None:
         if error is not None:

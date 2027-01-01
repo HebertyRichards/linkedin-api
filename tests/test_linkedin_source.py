@@ -2,7 +2,7 @@ import httpx
 import pytest
 
 from app.errors import AppError
-from app.sources.linkedin_guest import LinkedInGuestSource, parse_cards, parse_details
+from app.sources.linkedin_guest import SEARCH_URL, LinkedInGuestSource, parse_cards, parse_details
 from tests.helpers import card, job
 
 
@@ -154,7 +154,7 @@ def test_job_page_without_description_is_a_failure() -> None:
         parse_details("<html><body><h1>Let's do a quick security check</h1></body></html>")
 
 
-@pytest.mark.parametrize("status", [403, 429, 999])
+@pytest.mark.parametrize("status", [429, 999])
 async def test_job_page_block_opens_the_circuit_for_the_search_too(status: int) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, headers={"Retry-After": "120"})
@@ -166,6 +166,19 @@ async def test_job_page_block_opens_the_circuit_for_the_search_too(status: int) 
         assert blocked.value.blocked
         with pytest.raises(AppError, match="circuit_open"):
             await source.fetch_recent("python", "Brazil", window_seconds=3600)
+
+
+async def test_one_refused_job_page_does_not_pause_the_search() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        is_search = str(request.url).startswith(SEARCH_URL)
+        return httpx.Response(200, text=card(job(1).id)) if is_search else httpx.Response(403)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = LinkedInGuestSource(client, page_delay=0)
+        with pytest.raises(AppError, match=r"linkedin\.forbidden"):
+            await source.fetch_details(job(1))
+        [found] = await source.fetch_recent("python", "Brazil", window_seconds=3600)
+        assert found.key == job(1).key
 
 
 def test_a_closed_job_page_says_so() -> None:

@@ -119,7 +119,9 @@ class PendingCause(StrEnum):
     page_blocked = "Page blocked"
     page_unavailable = "Page unavailable"
     ai_quota = "AI quota"
-    ai_error = "AI error"
+    ai_key_refused = "AI key refused"
+    ai_down = "AI down"  # no answer, a 5xx, or an error inside a 200
+    ai_error = "AI error"  # any other refusal: a wrong model name, for one
     ai_unusable = "AI reply unusable"
 
 

@@ -39,7 +39,7 @@ app/
   main.py                  # boot, signal handling, wiring: only calls the builders below, no rule lives here
   config/                  # settings (env validation), logging
   errors.py                # the error catalogue (ADR 0018): one class, AppError, and the ids (`service.kind`) each
-                           # channel and source may raise; the AI still has its own classes
+                           # channel, source, the AI (`llm`) and IBGE (`ibge`) may raise
   schemas/job.py           # Job, JobDetails, Assessment: the boundary for source and LLM data
   schemas/resume.py        # resume YAML without the contact block (the only part an LLM sees); Profile = resume + contact
   sources/                 # JobSource protocol + DetailsCache + linkedin_guest (public search page) +
@@ -76,6 +76,8 @@ tests/
   from `CATALOG` (`errors.py`); a status becomes a kind only in `from_status`. It owns its own breaker and
   retries.
 - **Who catches an `AppError`** handles only the services and kinds it knows and passes the others on.
+- **The AI** (`llm.py`) gives None when no model could answer now, with the cause in `failure`, and raises only
+  `llm.unusable_reply`: a model answered, but not with the JSON asked.
 - **The dispatcher** only orders the channels.
 - **The watcher** only decides what is new and what is marked as seen. A job is marked **only after**
   a channel accepted it.
@@ -86,6 +88,8 @@ tests/
   subclasses `TermSearchSource` (`sources/base.py`) and writes only `_fetch_term` and `_read`.
 - **New channel:** a class with the `Notifier` shape, added to `build_channels`
   (`channels/factory.py`), and its errors in `CATALOG` (`errors.py`). Nothing else changes.
+- **Any other new service:** its name in `Service` and its errors in `CATALOG` (`errors.py`), never an exception class
+  of its own. A new kind says in `AppError.remedy` if the call is worth repeating.
 
 ## Docs
 

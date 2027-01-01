@@ -11,7 +11,7 @@ import asyncio
 import httpx
 
 from app.config.settings import get_settings
-from app.errors import UnusableReplyError
+from app.errors import AppError, ErrorKind
 from app.services.assessor import skill_names, versioned_skills
 from app.services.llm import build_chats
 from app.services.profile import load_profile
@@ -39,7 +39,9 @@ async def bench() -> None:
         async def ask(title: str, names: set[str]) -> set[str] | None:
             try:
                 answer = await versioned_skills(chat, title, names)
-            except UnusableReplyError:
+            except AppError as e:
+                if e.kind is not ErrorKind.unusable_reply:
+                    raise
                 answer = None
             if answer is None:
                 print(f"{title}: sem resposta válida da IA")

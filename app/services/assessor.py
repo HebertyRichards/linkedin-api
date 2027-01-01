@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, date, datetime
 from typing import Protocol
 
-from app.errors import UnusableReplyError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import SOURCE_LABELS, Assessment, Job, JobDetails, PendingCause
 from app.schemas.resume import Resume, SearchProfile, SkillKind, SkillKinds
 from app.services.llm import ChatModel
@@ -290,8 +290,10 @@ class JobAssessor:
             names = skill_names(self._resume)
             try:
                 versioned = await versioned_skills(self._chat, self._resume.titulo, names)
-            except UnusableReplyError:  # not this job's fault: it must not count against it (BR-002)
-                return None
+            except AppError as e:
+                if e.kind is not ErrorKind.unusable_reply:
+                    raise
+                return None  # not this job's fault: it must not count against it (BR-002)
             if versioned is None:
                 return None
             # Never the names: the resume is personal data.
@@ -363,6 +365,6 @@ class Assessor(Protocol):
         ...
 
     async def assess(self, job: Job, details: JobDetails) -> Assessment | None:
-        """None when no model could answer now (down, quota used up): the job waits. Raises UnusableReplyError when
-        the model answered with invalid JSON (BR-002)."""
+        """None when no model could answer now (down, quota used up): the job waits. Raises AppError, always
+        `llm.unusable_reply`, when the model answered with invalid JSON (BR-002)."""
         ...

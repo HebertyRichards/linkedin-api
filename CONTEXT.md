@@ -48,9 +48,15 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 - **Rule:** com a IA fora, a cota esgotada ou a página da vaga indisponível, a vaga não sai nem é marcada: o próximo
   ciclo ou resumo dá a nota. A vaga que já tem nota (do `/vagas`) e ainda precisa da página para o currículo também
-  espera: sem a página não dá para saber se ela encerrou. Uma página que falha 3 vezes sem bloqueio (quebrada) é
-  desistida e marcada. Um bloqueio nunca faz desistir da vaga; a partir do segundo 403, ela vai depois das outras da
-  mesma fonte. Quando só o currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado
+  espera: sem a página não dá para saber se ela encerrou.
+  Por que a página falhou decide o que acontece com a vaga:
+  - página quebrada (mudou de formato, por exemplo): na terceira falha, a vaga é desistida e marcada;
+  - 403, 5xx ou rede pode ser da página ou do site todo: a vaga nunca é desistida. A partir da segunda falha, ela vai
+    depois das outras da mesma fonte, e sai sozinha quando passa dos 7 dias do resumo (BR-013). Duas páginas seguidas
+    assim param as páginas daquela fonte na mesma leitura; uma só não segura as outras;
+  - 429, 999 ou breaker aberto: as páginas da fonte param na hora, e a vaga espera no mesmo lugar.
+
+  Quando só o currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado
   indisponível", sem anexo, é só para quando nem o padrão pôde ser gerado.
   Resposta inválida (a IA respondeu, mas não com o JSON pedido) não é IA fora:
   - o 400 de JSON inválido ou cortado ganha uma nova tentativa no mesmo modelo; depois dela, ou num 200 com JSON
@@ -339,7 +345,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Rule:** no boot, antes do primeiro ciclo, e depois a cada 6 horas, o resumo lê as vagas dos últimos 7 dias ainda
   não vistas, dá nota de 10 em 10 e para na primeira rodada com alguma 50+, mandando as daquela rodada numa mensagem.
   No máximo 5 rodadas. Nenhuma 50+: nenhuma mensagem.
-  - uma fonte que bloqueia a página de uma vaga sai das rodadas seguintes, que continuam com as outras fontes;
+  - uma fonte que para de dar as páginas das vagas (BR-002) sai das rodadas seguintes, que continuam com as outras;
   - com a IA fora, nenhuma página de vaga é aberta, e as vagas esperam;
   - entre dois resumos completos, só as fontes que ficaram para trás são lidas de novo: a que não respondeu, a cada
     ciclo até responder; a que ficou com vaga sem nota, 1 hora depois, no máximo 3 vezes;
@@ -459,9 +465,9 @@ Números que o código segue; mudar um deles é mudar uma regra.
 
 | Dependência | Breaker abre após | Fica aberto | Observação |
 |---|---|---|---|
-| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 403, 429 ou 999 abre na hora; respeita `Retry-After`, em segundos ou em data, até o limite de 60 min |
+| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 403, 429 ou 999 abre na hora, menos o 403 na página de uma vaga (BR-002); respeita `Retry-After`, em segundos ou em data, até o limite de 60 min |
 | Gupy, Remotar, Himalayas, Workable, Sólides, InfoJobs | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
-| IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado; JSON inválido do modelo (200 ou 400) não é falha; erro do provedor dentro de um 200 é |
+| IA | 3 falhas | 60 s, dobrando até 60 min | `Retry-After` acima de 60 s (cota) não é repetido e abre pelo tempo informado, até o limite de 60 min; rede, 429 e 5xx: até 4 tentativas; JSON inválido do modelo (200 ou 400) não é falha; erro do provedor dentro de um 200 é |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |
 | Evolution | 5 falhas | 30 s | sem idempotência: repete só se a conexão falhou antes do envio, em 429 ou em 5xx; com `Retry-After` acima de 30 s, a reserva assume |
 | Telegram | 5 falhas | 30 s | 429 com `retry_after` até 30 s espera e repete; acima disso, a reserva assume |
@@ -469,10 +475,13 @@ Números que o código segue; mudar um deles é mudar uma regra.
 - Ciclo a cada `POLL_INTERVAL_SECONDS` (padrão 1800, mínimo 60), com ±20% de variação.
 - Canais: até 2 novas tentativas, com espera crescente, só em erro de rede, 429 ou 5xx; nunca em timeout de leitura
   da Evolution ou do Telegram, que pode duplicar a mensagem.
-- Cada falha de canal ou de fonte tem um id, `serviço.tipo` (`email.unauthorized`, `linkedin.rate_limited`), do catálogo
-  em `app/errors.py` (ADR 0018), e o relatório do dia (BR-023) conta cada id à parte. No canal, o tipo decide se a
-  chamada é repetida e se o log é erro ou aviso.
-- Na fonte, três tipos são bloqueio e param a leitura dela (BR-024): `rate_limited` (429 ou 999), `forbidden` (403) e
+- Cada falha de um serviço externo tem um id, `serviço.tipo` (`email.unauthorized`, `linkedin.rate_limited`,
+  `llm.unusable_reply`), do catálogo em `app/errors.py` (ADR 0018), e o relatório do dia (BR-023) conta cada id à parte.
+  No canal e na IA, o tipo decide se a chamada é repetida e se o log é erro ou aviso.
+- Chave da IA recusada é `llm.unauthorized`: no Groq vem como 401; no Gemini, como 400 com o texto "Please pass a valid
+  API key". Do texto do provedor, só o nome curto do erro (`model_not_found`) vai para o log.
+- IBGE (BR-001): até 3 tentativas em erro de rede, 429 ou 5xx; outro erro não é repetido.
+- Na busca de uma fonte, três tipos são bloqueio e param a leitura dela (BR-024): `rate_limited` (429 ou 999), `forbidden` (403) e
   `circuit_open`. Um 401, um 5xx, a rede ou uma página em outro formato (`layout_changed`) é falha comum.
 - Descrição cortada em 6.000 caracteres antes da IA; notas guardadas em memória para até 500 vagas e currículos
   ajustados para até 100, para uma nova tentativa não gastar cota.

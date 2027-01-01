@@ -205,8 +205,8 @@ class LinkedInGuestSource:
         return jobs
 
     async def fetch_details(self, job: Job) -> JobDetails:
-        """One job page. Only a block answer touches the breaker: a page that fails to parse must not
-        stop the search itself. An open circuit counts as a block, so the caller holds the job."""
+        """One job page. Only a rate limit touches the breaker: a page that fails to parse, or that alone is refused
+        (403), must not stop the search itself. Who reads the pages tells a refusal of the whole site (BR-002)."""
         if not self._breaker.allow():
             raise AppError(self.name, ErrorKind.circuit_open)
         self.requests += 1
@@ -217,15 +217,11 @@ class LinkedInGuestSource:
         if response.status_code == 404:
             return _REMOVED
         if response.status_code != 200:
-            raise self._refused(response)
+            error = refused(self.name, response)
+            if error.kind is ErrorKind.rate_limited:
+                self._breaker.trip(error.retry_after)
+            raise error
         return parse_details(response.text)
-
-    def _refused(self, response: httpx.Response) -> AppError:
-        """The error of an answer that is not a 200. A block opens the breaker, in the search and in a job page."""
-        error = refused(self.name, response)
-        if error.blocked:
-            self._breaker.trip(error.retry_after)
-        return error
 
     async def _fetch_page(
         self, keywords: str, location: str, window_seconds: int | None, *, start: int
@@ -244,8 +240,10 @@ class LinkedInGuestSource:
             # Asking past the last page.
             return [], 0
         if response.status_code != 200:
-            error = self._refused(response)
-            if not error.blocked:
+            error = refused(self.name, response)
+            if error.blocked:
+                self._breaker.trip(error.retry_after)
+            else:
                 self._breaker.record_failure()
             raise error
         try:

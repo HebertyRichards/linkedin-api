@@ -11,7 +11,7 @@ from typing import Protocol
 from pydantic import BaseModel, Field
 
 from app.channels.base import Attachment
-from app.errors import UnusableReplyError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import Assessment, Job, JobDetails
 from app.schemas.resume import Contact, Highlight, Resume, TailoredResume
 from app.services.assessor import job_text, technologies, technology_names
@@ -517,7 +517,9 @@ class ResumeTailor:
         """None on any failure: a bad reply here costs the tailoring or the translation, never the job (BR-002)."""
         try:
             return await self._chat.complete(system, user, response_format, schema)
-        except UnusableReplyError as e:
+        except AppError as e:
+            if e.kind is not ErrorKind.unusable_reply:
+                raise
             logger.warning("Resume of %s: unusable reply: %s", job.key, e)
             return None
 
@@ -527,7 +529,9 @@ class ResumeTailor:
             return None
         try:
             return await self._score(job, details, _as_resume(self._resume, tailored))
-        except UnusableReplyError as e:
+        except AppError as e:
+            if e.kind is not ErrorKind.unusable_reply:
+                raise
             logger.warning("Second score of %s: unusable reply: %s", job.key, e)
             return None
 

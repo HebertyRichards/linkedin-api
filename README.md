@@ -77,9 +77,9 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   currículo, com o motivo e o que falta, e as melhores vêm primeiro. A IA (Gemini ou Groq, veja o
   [ADR 0012](docs/adr/0012-gemini-pago-como-principal-e-groq-como-reserva.md)) lê a página da vaga e o currículo sem o
   bloco de contato. Vaga abaixo de 50, encerrada ou fora do modelo de trabalho escolhido é marcada como vista e nunca
-  sai. Com a IA ou a página da vaga fora do ar, a vaga não sai nem é marcada: um próximo ciclo ou resumo dá a nota (uma
-  página que falha 3 vezes sem ser bloqueio é deixada de lado, e também a vaga em que a IA responde 3 vezes com uma nota
-  inválida).
+  sai. Com a IA ou a página da vaga fora do ar, a vaga não sai nem é marcada: um próximo ciclo ou resumo dá a nota. Só
+  são deixadas de lado a vaga com a página quebrada 3 vezes (o site mudou o formato, não uma queda nem um bloqueio) e a
+  em que a IA responde 3 vezes com uma nota inválida.
 - **Você escolhe o modelo de trabalho.** Por padrão saem vagas remotas de qualquer lugar e híbridas em qualquer lugar do
   Brasil. Para as presenciais não há padrão: você diz em `WORKPLACE_ONSITE_IN` onde aceita. Veja
   [Trabalho presencial](#trabalho-presencial).
@@ -109,8 +109,9 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   diz em qual requisição da leitura ele veio e a espera pedida pelo site (`Retry-After`), em segundos. Os logs vão para
   o stdout.
 - **O log conta o que houve com cada vaga** pela chave dela (`fonte:id`): `Delivered via telegram jobs=gupy:123` na
-  entrega e, na que ficou para a próxima leitura, a causa: `Page blocked`, `Page unavailable`, `AI quota`, `AI error` ou
-  `AI reply unusable`. Cada linha traz também o nome do serviço (`SERVICE_NAME`).
+  entrega e, na que ficou para a próxima leitura, a causa: `Page blocked` (o site recusou), `Page unavailable`,
+  `AI key refused` (confira a `LLM_API_KEY`), `AI quota`, `AI down` (sem resposta ou erro do provedor), `AI reply unusable`
+  ou `AI error` (outra recusa, como um nome de modelo errado). Cada linha traz também o nome do serviço (`SERVICE_NAME`).
 - **`STATE_FILE` preenchida e o arquivo não existe:** um aviso no log ao subir. É normal só na primeira vez; depois de um
   deploy, quer dizer que o serviço está sem o volume.
 
@@ -405,7 +406,7 @@ ainda não vista com nota 50 ou mais gera um aviso. Para parar, Ctrl+C.
 
 | Dependência | Circuit breaker | Novas tentativas |
 |---|---|---|
-| Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 403/429/999. Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
+| Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 403/429/999 (o 403 na página de uma vaga só não conta). Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
 | Busca da Gupy, do Remotar, do Himalayas, do Workable, da Sólides e do InfoJobs | Igual ao do LinkedIn, abrindo na hora com 403/429; um breaker para cada | Nenhuma; o próximo ciclo é a nova tentativa. Na Sólides, uma sessão expirada é reaberta uma vez |
 | Resend | Abre depois de 5 falhas, por 60 s | 3 tentativas em erro de rede, 429 e 5xx. A `Idempotency-Key` deixa repetir sem risco de duplicar |
 | Evolution | Abre depois de 5 falhas, por 30 s | 3 tentativas, só quando a requisição não chegou a sair (erro de conexão), em 429 ou em 5xx. Timeout de leitura nunca é repetido, porque a mensagem pode ter ido. Uma resposta que pede espera maior que 30 s passa o aviso para o próximo canal |

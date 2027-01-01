@@ -8,7 +8,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from app.errors import AppError, ErrorKind, UnusableReplyError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import Assessment, Job, JobDetails, PendingCause, Source
 from app.services.assessor import Assessor
 from app.services.dispatcher import Dispatcher
@@ -45,14 +45,17 @@ MAX_DIGEST_RETRIES = 3
 MAX_DIGEST_ROUNDS = 5
 # /vagas on Telegram: this many jobs of any date, each with its score, whatever the score.
 LIST_SIZE = 20
-# A job page failing this many times without a block (broken page), or a job whose score reply is invalid JSON this
-# many times, is given up: marked as seen, never sent.
+# A job whose page is broken (another layout) this many times, or whose score reply is invalid JSON this many times, is
+# given up: marked as seen, never sent.
 _MAX_JOB_FAILURES = 3
-# Bound for each failure count and for the refused pages; past it they are forgotten (worst case a broken page gets 3
-# more tries).
+# Bound for each failure count; past it they are forgotten (worst case a broken page gets 3 more tries).
 _FAILURES_LIMIT = 1000
-# The first 403 of a page may be passing, or of the whole site: only from this one on does the job lose its place.
-_REFUSALS_TO_GO_LAST = 2
+# A page that gives one of these may be fine: the refusal or the outage can be of the whole site. Its job is never given
+# up, and two such pages in a row stop the pages of that source for the run.
+_SITE_ERRORS = frozenset({ErrorKind.forbidden, ErrorKind.network, ErrorKind.server_error})
+_SITE_ERRORS_TO_STOP = 2
+# The first of them may be passing, or of the whole site: only from this one on does the job lose its place.
+_SITE_ERRORS_TO_GO_LAST = 2
 _ANY_BUT_ONSITE = WorkplaceFilter()
 # The seconds back that a read asks for, by source and search (None: any date).
 _Window = Callable[[Source, str], int | None]
@@ -98,11 +101,12 @@ class DigestResult:
 
 @dataclass
 class _Pages:
-    """The job pages of one run, per source: spaced from the same source's previous one, and none after its
-    block (a LinkedIn block does not hold the other sources' pages)."""
+    """The job pages of one run, per source: spaced from the same source's previous one, and none after it stops
+    answering (a LinkedIn block does not hold the other sources' pages)."""
 
     fetched: Counter[Source] = field(default_factory=Counter)
-    blocked: set[Source] = field(default_factory=set)
+    site_errors: Counter[Source] = field(default_factory=Counter)  # in a row
+    stopped: dict[Source, PendingCause] = field(default_factory=dict)  # no more pages in this run, and why
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,10 @@ def _log_pending(pending: Sequence[tuple[Job, PendingCause]]) -> None:
 def _position(error: AppError, position: str) -> str:
     """Where in the read the error came, to follow it in the log; none for an open breaker: nothing was asked."""
     return "" if error.kind is ErrorKind.circuit_open else f" ({position})"
+
+
+def _page_cause(error: AppError) -> PendingCause:
+    return PendingCause.page_blocked if error.blocked else PendingCause.page_unavailable
 
 
 def _given_up(job: Job, failures: dict[str, int], what: str) -> bool:
@@ -182,7 +190,7 @@ class Watcher:
         self._clock = clock
         self._page_failures: dict[str, int] = {}
         self._reply_failures: dict[str, int] = {}
-        self._refused_pages: dict[str, int] = {}  # job key -> 403s of its page, the last one refused at the end
+        self._site_errors: dict[str, int] = {}  # job key -> _SITE_ERRORS of its page, the last one to fail at the end
         self._failing_since: dict[Source, datetime] = {}
         self._down_alert_sent: set[Source] = set()
         self._next_search: dict[Source, int] = {}  # where each source's next read starts (BR-024)
@@ -236,7 +244,7 @@ class Watcher:
                         new.setdefault(job.key, job)
 
         # Only after the delivery: a worker stopped before it, or with every channel down, reads these jobs again.
-        if (not new or await self._notify(self._refused_last(new.values()), now)) and answered_ids:
+        if (not new or await self._notify(self._failing_last(new.values()), now)) and answered_ids:
             self._store.set_last_read(answered_ids, now)
             state_changed = True
         if self._store.prune(now) or state_changed:
@@ -301,19 +309,23 @@ class Watcher:
             scores: dict[str, Assessment] = {}
             closed: list[str] = []
             pages = _Pages()
-            for job in self._refused_last(_interleaved(answered)):
+            for job in self._failing_last(_interleaved(answered)):
                 if len(listed) == LIST_SIZE:
                     break
                 self._heartbeat()  # 20 job pages and scores can take long: the watchdog must not see a stall
                 assessment = self._assessor.cached(job)
                 if assessment is None:
-                    details = await self._page(job, pages)  # None: listed without a score
-                    if details is not None and details.closed:
-                        closed.append(job.key)  # marked, so the next /vagas does not open its page again
-                        continue
-                    if details is not None:
-                        with contextlib.suppress(UnusableReplyError):  # listed without a score, and not counted
-                            assessment = await self._assessor.assess(job, details)
+                    page = None if job.source in pages.stopped else await self._page(job, pages)
+                    if isinstance(page, JobDetails):  # any other: listed without a score
+                        if page.closed:
+                            closed.append(job.key)  # marked, so the next /vagas does not open its page again
+                            continue
+                        try:
+                            assessment = await self._assessor.assess(job, page)
+                        except AppError as e:
+                            if e.kind is not ErrorKind.unusable_reply:
+                                raise
+                            # Listed without a score, and not counted.
                 listed.append(job)
                 if assessment is not None:
                     scores[job.key] = assessment
@@ -330,13 +342,13 @@ class Watcher:
 
     async def _digest(self, now: datetime, only: Collection[Source] | None = None) -> DigestResult | None:
         """Scores the jobs of the last 7 days not seen yet, MAX_PER_MESSAGE at a time, until a round has one scored
-        MIN_SCORE or more, and sends that round's in one message. A source that blocks a job page is out of the next
-        rounds, which go on with the others; the LLM down leaves no job to try. Nothing from MIN_SCORE up after
+        MIN_SCORE or more, and sends that round's in one message. A source that stops giving job pages is out of the
+        next rounds, which go on with the others; the LLM down leaves no job to try. Nothing from MIN_SCORE up after
         MAX_DIGEST_ROUNDS: no message. `only`: just these sources. None: every source or every channel is down."""
         answered, silent = await self._read_every_source(DIGEST_WINDOW_SECONDS, only)
         if not answered:
             return None
-        unseen = self._refused_last(job for job in _interleaved(answered) if not self._store.is_seen(job.key))
+        unseen = self._failing_last(job for job in _interleaved(answered) if not self._store.is_seen(job.key))
         queue = unseen
         pages = _Pages()
         batch = _Batch([])
@@ -376,15 +388,15 @@ class Watcher:
         complete = not silent and not waiting
         return DigestResult(len(batch.jobs), checked, len(pending), complete, silent, waiting)
 
-    def _refused_last(self, jobs: Iterable[Job]) -> list[Job]:
-        """The same turns for each source, but a job whose page keeps being refused goes after the others of its
-        source: a page the site always refuses would stop the source at the same place on every run. It is never given
-        up: the refusal may be of the whole site."""
+    def _failing_last(self, jobs: Iterable[Job]) -> list[Job]:
+        """The same turns for each source, but a job whose page keeps failing by what may be the whole site
+        (_SITE_ERRORS) goes after the others of its source: a page that always fails would otherwise take the first
+        places on every run. It is never given up: it leaves when it is too old for the digest."""
         listed = list(jobs)
-        refused = [key for key, times in self._refused_pages.items() if times >= _REFUSALS_TO_GO_LAST]
-        refused_at = {key: n for n, key in enumerate(refused, start=1)}
+        failing = [key for key, times in self._site_errors.items() if times >= _SITE_ERRORS_TO_GO_LAST]
+        place = {key: n for n, key in enumerate(failing, start=1)}
         by_source: dict[Source, list[Job]] = {}
-        for job in sorted(listed, key=lambda job: refused_at.get(job.key, 0)):
+        for job in sorted(listed, key=lambda job: place.get(job.key, 0)):
             by_source.setdefault(job.source, []).append(job)
         turns = {source: iter(own) for source, own in by_source.items()}
         return [next(turns[job.source]) for job in listed]
@@ -403,14 +415,14 @@ class Watcher:
         )
 
     def _can_try(self, job: Job, pages: _Pages) -> bool:
-        """False: its source blocked a page in this run or the LLM is down, so opening its page would be for nothing."""
-        if job.source in pages.blocked:
+        """False: its source stopped giving pages in this run or the LLM is down: no page is worth opening."""
+        if job.source in pages.stopped:
             return not self._needs_page(job)
         return self._assessor.cached(job) is not None or self._assessor.available()
 
     def _held_by(self, job: Job, pages: _Pages) -> PendingCause:
         """Why `_can_try` is False, or why the AI gave no score."""
-        return PendingCause.page_blocked if job.source in pages.blocked else self._assessor.failure()
+        return pages.stopped.get(job.source) or self._assessor.failure()
 
     async def _read_every_source(
         self, window_seconds: int | None, only: Collection[Source] | None = None
@@ -506,8 +518,8 @@ class Watcher:
         A job without a score (job page or LLM down) is pending: neither sent nor marked, so the next run tries again.
         So is a scored one whose page, needed for its resume, cannot be read: nothing tells if it is still open.
         With the LLM known to be down, its page is not even opened.
-        A job gives up after _MAX_JOB_FAILURES only when its page keeps failing without a block or its score reply
-        keeps coming as invalid JSON (BR-002), so it cannot fill every digest. The LLM down never counts.
+        A job gives up after _MAX_JOB_FAILURES only when its page is broken (neither a block nor one of _SITE_ERRORS) or
+        its score reply keeps coming as invalid JSON (BR-002), so it cannot fill every digest. The LLM down does not.
         """
         scores: dict[str, Assessment] = {}
         tailored: dict[str, TailoredFile] = {}
@@ -521,20 +533,24 @@ class Watcher:
             cause: PendingCause | None = None
             needs_page = self._needs_page(job)
             if needs_page and self._can_try(job, pages):
-                details = await self._page(job, pages)
-                if details is None:
-                    if job.source not in pages.blocked:
-                        if _given_up(job, self._page_failures, "Job page"):
-                            closed.add(job.key)
-                            continue
-                        cause = PendingCause.page_unavailable
-                elif details.closed:
+                page = await self._page(job, pages)
+                if isinstance(page, AppError):
+                    broken = not page.blocked and page.kind not in _SITE_ERRORS
+                    if broken and _given_up(job, self._page_failures, "Job page"):
+                        closed.add(job.key)
+                        continue
+                    cause = _page_cause(page)
+                elif page.closed:
                     closed.add(job.key)  # no score nor resume needed: it is dropped, so no quota spent
                     continue
-                elif assessment is None:
+                else:
+                    details = page
+                if details is not None and assessment is None:
                     try:
                         assessment = await self._assessor.assess(job, details)
-                    except UnusableReplyError as e:
+                    except AppError as e:
+                        if e.kind is not ErrorKind.unusable_reply:
+                            raise
                         logger.warning("Score of %s: unusable reply: %s", job.key, e)
                         if _given_up(job, self._reply_failures, "Score"):
                             closed.add(job.key)
@@ -570,12 +586,10 @@ class Watcher:
         kept.sort(key=lambda job: scores[job.key].score, reverse=True)
         return _Batch(kept, scores, tailored, tuple(job for job, _ in pending))
 
-    async def _page(self, job: Job, pages: _Pages) -> JobDetails | None:
+    async def _page(self, job: Job, pages: _Pages) -> JobDetails | AppError:
         """The job page from the job's own source, spaced from that source's previous request in the run (a source
-        whose pages come from its search makes none). None: unavailable, or a block of that source earlier in the
-        run (it stops that source's pages for the run)."""
-        if job.source in pages.blocked:
-            return None
+        whose pages come from its search makes none), or why it could not be read. A block stops that source's pages
+        for the run; a 403, no answer or a 5xx may be of this page only, so it takes two in a row."""
         source = self._sources[job.source]
         if job.source in pages.fetched and source.pages_need_requests:
             await asyncio.sleep(random.uniform(*self._job_page_spacing))  # noqa: S311
@@ -587,15 +601,21 @@ class Watcher:
                 raise
             position = _position(e, f"page {pages.fetched[job.source]} of this run")
             logger.warning("Job page of %s unavailable: %s%s", job.key, e, position)
-            if e.blocked:
-                pages.blocked.add(job.source)
-                if e.kind is ErrorKind.forbidden:  # a rate limit or an open breaker says nothing about this page
-                    times = self._refused_pages.pop(job.key, 0) + 1
-                    if len(self._refused_pages) >= _FAILURES_LIMIT:
-                        self._refused_pages.clear()
-                    self._refused_pages[job.key] = times
-            return None
-        self._refused_pages.pop(job.key, None)
+            if e.kind in _SITE_ERRORS:
+                pages.site_errors[job.source] += 1
+                times = self._site_errors.pop(job.key, 0) + 1
+                if len(self._site_errors) >= _FAILURES_LIMIT:
+                    self._site_errors.clear()
+                self._site_errors[job.key] = times
+                stop = pages.site_errors[job.source] >= _SITE_ERRORS_TO_STOP
+            else:
+                pages.site_errors[job.source] = 0
+                stop = e.blocked
+            if stop:
+                pages.stopped[job.source] = _page_cause(e)
+            return e
+        pages.site_errors[job.source] = 0
+        self._site_errors.pop(job.key, None)
         return details
 
     async def _notify(self, jobs: list[Job], now: datetime) -> bool:
