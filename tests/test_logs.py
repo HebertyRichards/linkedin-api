@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from app.config.logging_config import setup_logging
 from app.config.settings import Settings
-from app.errors import AppError, CircuitOpenError, ErrorKind, SourceBlockedError, SourceUnavailableError
+from app.errors import AppError, ErrorKind, from_status
 from app.main import log_start
 from app.schemas.job import Job, JobDetails, PendingCause
 from app.schemas.resume import parse_resume
@@ -179,8 +179,8 @@ async def test_a_blocked_search_says_the_request_and_the_wait(caplog: pytest.Log
         await watcher.cycle()
 
     assert lines(caplog, "search 'node' failed") == [
-        "linkedin search 'node' failed: blocked (429), retry after 120s (request 3 of this read)",
-        "linkedin search 'node' failed: circuit open",  # nothing was asked: no request to name
+        "linkedin search 'node' failed: linkedin.rate_limited: status 429: retry after 120s (request 3 of this read)",
+        "linkedin search 'node' failed: linkedin.circuit_open",  # nothing was asked: no request to name
     ]
 
 
@@ -194,23 +194,25 @@ async def test_a_wait_given_as_a_date_is_logged_in_seconds(caplog: pytest.LogCap
         await make_watcher(None, [FakeNotifier("email")], sources=[source]).cycle()
 
     [line] = lines(caplog, "remotar search")
-    assert "blocked (429), retry after 1" in line and line.endswith("s (request 1 of this read)")
+    assert "remotar.rate_limited: status 429: retry after 1" in line and line.endswith("s (request 1 of this read)")
     assert "GMT" not in line
 
 
 async def test_a_block_without_a_wait_says_only_the_request(caplog: pytest.LogCaptureFixture) -> None:
-    source = FakeSource([[], [], [], SourceBlockedError(429, None)])
+    source = FakeSource([[], [], [], from_status("linkedin", 429)])
     watcher = make_watcher(source, [FakeNotifier("email")], searches=["python", "node"])
     await watcher.cycle()
     await watcher.cycle()  # the count starts again at each read
-    assert lines(caplog, "failed") == ["linkedin search 'node' failed: blocked (429) (request 2 of this read)"]
+    assert lines(caplog, "failed") == [
+        "linkedin search 'node' failed: linkedin.rate_limited: status 429 (request 2 of this read)"
+    ]
 
 
 async def test_a_blocked_job_page_says_which_page(caplog: pytest.LogCaptureFixture) -> None:
-    source = _Pages([[job(1), job(2), job(3)]], {job(2).key: SourceBlockedError(429, 60)})
+    source = _Pages([[job(1), job(2), job(3)]], {job(2).key: from_status("linkedin", 429, retry_after=60)})
     await make_watcher(source, [FakeNotifier("email")]).digest_now()
     assert lines(caplog, "Job page of") == [
-        f"Job page of {job(2).key} unavailable: blocked (429), retry after 60s (page 2 of this run)"
+        f"Job page of {job(2).key} unavailable: linkedin.rate_limited: status 429: retry after 60s (page 2 of this run)"
     ]
 
 
@@ -220,7 +222,7 @@ async def test_a_blocked_job_page_says_which_page(caplog: pytest.LogCaptureFixtu
 class _Pages(FakeSource):
     """The job pages in `failures` fail; the others open."""
 
-    def __init__(self, results: list[list[Job] | SourceUnavailableError], failures: dict[str, SourceUnavailableError]):
+    def __init__(self, results: list[list[Job] | AppError], failures: dict[str, AppError]):
         super().__init__(results)
         self._failures = failures
 
@@ -262,7 +264,7 @@ async def test_the_pending_jobs_are_listed_by_cause(caplog: pytest.LogCaptureFix
     caplog.set_level(logging.INFO)
     source = _Pages(
         [[job(n) for n in range(1, 7)]],
-        {job(1).key: SourceUnavailableError("status 500"), job(4).key: SourceBlockedError(429, None)},
+        {job(1).key: from_status("linkedin", 500), job(4).key: from_status("linkedin", 429)},
     )
     assessor = FakeAssessor({job(3).key: assessment(20)})
     assessor.unusable = {job(2).key}
@@ -270,10 +272,10 @@ async def test_the_pending_jobs_are_listed_by_cause(caplog: pytest.LogCaptureFix
 
     await watcher.digest_now()
 
-    assert lines(caplog, "not scored yet") == [
-        f"Page unavailable: 1 job(s) not scored yet, they wait for the next run: {job(1).key}",
-        f"AI reply unusable: 1 job(s) not scored yet, they wait for the next run: {job(2).key}",
-        f"Page blocked: 3 job(s) not scored yet, they wait for the next run: {job(4).key},{job(5).key},{job(6).key}",
+    assert lines(caplog, "wait for the next run") == [
+        f"Page unavailable: 1 job(s) wait for the next run: {job(1).key}",
+        f"AI reply unusable: 1 job(s) wait for the next run: {job(2).key}",
+        f"Page blocked: 3 job(s) wait for the next run: {job(4).key},{job(5).key},{job(6).key}",
     ]
     assert lines(caplog, "Digest done") == [
         "Digest done: 0 job(s) sent, 6 looked at, 1 scored and 5 pending of 6 not seen yet"
@@ -282,7 +284,7 @@ async def test_the_pending_jobs_are_listed_by_cause(caplog: pytest.LogCaptureFix
 
 async def test_the_jobs_a_digest_did_not_try_are_listed_too(caplog: pytest.LogCaptureFixture) -> None:
     jobs = [job(n) for n in range(15)]  # the first round takes 10
-    source = _Pages([[*jobs]], {jobs[0].key: CircuitOpenError()})
+    source = _Pages([[*jobs]], {jobs[0].key: AppError("linkedin", ErrorKind.circuit_open)})
 
     await make_watcher(source, [FakeNotifier("email")]).digest_now()
 
@@ -300,7 +302,7 @@ async def test_a_job_the_ai_did_not_score_says_quota_or_error(
 
     await make_watcher(FakeSource([[job(1)]]), [FakeNotifier("email")], assessor=assessor).digest_now()
 
-    assert [line.partition(":")[0] for line in lines(caplog, "not scored yet")] == [failure]
+    assert [line.partition(":")[0] for line in lines(caplog, "wait for the next run")] == [failure]
 
 
 class _Ok(BaseModel):
@@ -392,7 +394,7 @@ async def test_the_source_down_alert_has_a_line_with_the_source(
     fail_with: Exception | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     clock = Clock()
-    gupy = FakeSource([SourceUnavailableError("status 500")], name="gupy")
+    gupy = FakeSource([from_status("gupy", 500)], name="gupy")
     watcher = make_watcher(None, [FakeNotifier("email", fail_with)], clock=clock, sources=[gupy, FakeSource([[]])])
 
     await watcher.cycle()
@@ -410,7 +412,7 @@ async def test_the_source_down_alert_has_a_line_with_the_source(
 
 async def test_no_title_company_email_or_key_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
-    source = _Pages([[job(1), job(2), job(3)]], {job(2).key: SourceBlockedError(429, 60)})
+    source = _Pages([[job(1), job(2), job(3)]], {job(2).key: from_status("linkedin", 429, retry_after=60)})
 
     await make_watcher(source, [FakeNotifier("telegram")]).digest_now()
 
@@ -426,7 +428,7 @@ async def test_the_daily_report_groups_the_pending_jobs_by_cause() -> None:
     logging.getLogger("app").addHandler(counter)
     try:
         for n in (1, 2):  # another job, page and wait each time
-            blocked = _Pages([[job(n)]], {job(n).key: SourceBlockedError(429, 60 * n)})
+            blocked = _Pages([[job(n)]], {job(n).key: from_status("linkedin", 429, retry_after=60 * n)})
             await make_watcher(blocked, [FakeNotifier("email")]).digest_now()
             assessor = FakeAssessor({})
             assessor.cause = PendingCause.ai_quota
@@ -438,3 +440,22 @@ async def test_the_daily_report_groups_the_pending_jobs_by_cause() -> None:
     [day] = stats.days.values()
     rows = [(row[2], row[-1].partition(":")[0]) for row in failure_rows(day)]
     assert sorted(rows) == [("2", "AI quota"), ("2", "Job page of linkedin"), ("2", "Page blocked")]
+
+
+async def test_the_daily_report_counts_each_error_of_a_source_apart() -> None:
+    """BR-023, from the answer of the site to the count."""
+    answers = iter([httpx.Response(500), httpx.Response(500), httpx.Response(403)])
+    stats = DailyStats(None, clock=Clock())
+    stats.start()
+    counter = FailureCounter(stats)
+    logging.getLogger("app").addHandler(counter)
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(answers))) as client:
+            source = RemotarSource(client, term_delay=0)
+            await make_watcher(None, [FakeNotifier("email")], sources=[source], searches=["a", "b", "c"]).cycle()
+    finally:
+        logging.getLogger("app").removeHandler(counter)
+
+    failures = stats.today().failures
+    counts = {key.rpartition("|")[2]: failure.count for key, failure in failures.items() if "search" in key}
+    assert counts == {"remotar.server_error": 2, "remotar.forbidden": 1}

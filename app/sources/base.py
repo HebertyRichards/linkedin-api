@@ -8,7 +8,7 @@ from typing import Protocol
 
 import httpx
 
-from app.errors import CircuitOpenError, SourceBlockedError, SourceUnavailableError
+from app.errors import AppError, ErrorKind, from_status
 from app.schemas.job import Job, JobDetails, Source
 from app.utils.circuit_breaker import CircuitBreaker
 from app.utils.retry import parse_retry_after
@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 # 50 jobs = 600) must fit, or its first jobs are evicted and count as page failures. ~6 KB each at most.
 _MAX_CACHED_DETAILS = 1000
 TIMEOUT_SECONDS = 10.0
-_BLOCKED_STATUS = {403, 429}
 JSON_HEADERS = {"User-Agent": "linkedin-api-job-alert/0.1", "Accept": "application/json"}
 
 
@@ -35,12 +34,28 @@ class JobSource(Protocol):
 
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         """Jobs posted in the last `window_seconds` for one search (None: any date).
-        Raises SourceUnavailableError."""
+        Raises AppError, always one of this source."""
         ...
 
     async def fetch_details(self, job: Job) -> JobDetails:
-        """The job page: description and criteria. Raises SourceUnavailableError."""
+        """The job page: description and criteria. Raises AppError, always one of this source."""
         ...
+
+
+def unreachable(source: Source, error: httpx.HTTPError) -> AppError:
+    """No answer, a read timeout included: a source only reads, so asking again is always safe."""
+    return AppError(source, ErrorKind.network, type(error).__name__)
+
+
+def refused(source: Source, response: httpx.Response) -> AppError:
+    """The error of an answer that is not the 200 asked for."""
+    retry_after = parse_retry_after(response.headers.get("retry-after"))
+    return from_status(source, response.status_code, retry_after=retry_after)
+
+
+def layout_changed(source: Source, missing: str) -> AppError:
+    """A 200 without what the parser expects: the site changed it, or answered with a challenge page."""
+    return AppError(source, ErrorKind.layout_changed, missing, status=200)
 
 
 class DetailsCache:
@@ -57,10 +72,10 @@ class DetailsCache:
             del self._details[next(iter(self._details))]
 
     def get(self, job: Job) -> JobDetails:
-        """Raises SourceUnavailableError for a job not seen by a recent search."""
+        """Raises AppError for a job not seen by a recent search."""
         details = self._details.get(job.key)
         if details is None:
-            raise SourceUnavailableError("no cached details for this job")
+            raise AppError(job.source, ErrorKind.details_missing)
         return details
 
 
@@ -101,7 +116,7 @@ class TermSearchSource(ABC):
 
     @abstractmethod
     async def _fetch_term(self, term: str, window_seconds: int | None) -> list[object]:
-        """The raw jobs of one term (use `_get`). Raises SourceUnavailableError."""
+        """The raw jobs of one term (use `_get`). Raises AppError."""
 
     @abstractmethod
     def _read(self, raw: object, now: datetime, location: str) -> Listed:
@@ -110,7 +125,7 @@ class TermSearchSource(ABC):
 
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         if not self._breaker.allow():
-            raise CircuitOpenError
+            raise AppError(self.name, ErrorKind.circuit_open)
         now = self._clock()
         since = None if window_seconds is None else now - timedelta(seconds=window_seconds)
         jobs: dict[str, Job] = {}
@@ -147,29 +162,28 @@ class TermSearchSource(ABC):
     async def _get(
         self, url: str, *, headers: Mapping[str, str], params: Mapping[str, str] | None = None
     ) -> httpx.Response:
-        """A 200 answer. Anything else feeds the breaker and raises SourceUnavailableError."""
+        """A 200 answer. Anything else feeds the breaker and raises AppError."""
         return self._ok(
             await self._answer(self._client.get(url, params=params, headers=headers, timeout=TIMEOUT_SECONDS))
         )
 
     async def _answer(self, request: Awaitable[httpx.Response]) -> httpx.Response:
-        """Any answer but a block. No answer, or a block, feeds the breaker and raises SourceUnavailableError."""
+        """Any answer but a block. No answer, or a block, feeds the breaker and raises AppError."""
         self.requests += 1
         try:
             response = await request
         except httpx.HTTPError as e:
             self._breaker.record_failure()
-            raise SourceUnavailableError(f"network error: {type(e).__name__}") from e
-        if response.status_code in _BLOCKED_STATUS:
-            retry_after = parse_retry_after(response.headers.get("retry-after"))
-            self._breaker.trip(retry_after)
-            raise SourceBlockedError(response.status_code, retry_after)
+            raise unreachable(self.name, e) from e
+        if response.status_code != 200 and (error := refused(self.name, response)).blocked:
+            self._breaker.trip(error.retry_after)
+            raise error
         return response
 
     def _ok(self, response: httpx.Response) -> httpx.Response:
         if response.status_code != 200:
             self._breaker.record_failure()
-            raise SourceUnavailableError(f"status {response.status_code}")
+            raise refused(self.name, response)
         return response
 
     def _json_list(self, response: httpx.Response, key: str) -> list[object]:
@@ -186,7 +200,7 @@ class TermSearchSource(ABC):
             raise self._layout_changed("no job list in the answer")
         return jobs
 
-    def _layout_changed(self, what: str) -> SourceUnavailableError:
+    def _layout_changed(self, missing: str) -> AppError:
         """A failure, not "no new jobs": the answer no longer has what the parser expects."""
         self._breaker.record_failure()
-        return SourceUnavailableError(f"{what}: layout changed")
+        return layout_changed(self.name, missing)

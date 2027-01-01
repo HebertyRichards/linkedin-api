@@ -10,10 +10,10 @@ from datetime import date, datetime
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from app.errors import CircuitOpenError, SourceUnavailableError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import Job, JobDetails, Source
 from app.services.workplace import STATES
-from app.sources.base import JSON_HEADERS, TIMEOUT_SECONDS, Listed, TermSearchSource
+from app.sources.base import JSON_HEADERS, TIMEOUT_SECONDS, Listed, TermSearchSource, layout_changed, refused
 from app.utils.local_time import end_of_next_day
 from app.utils.place import in_place
 
@@ -27,10 +27,6 @@ _PAGE_SIZE = 50  # the most it gives; the newest come first
 _NOT_FOUND = "Vaga não encontrada"
 _REMOVED = JobDetails(description="Vaga removida da Sólides.", closed=True)
 _WORKPLACES = {"remoto": "Remoto", "hibrido": "Híbrido", "presencial": "Presencial"}
-
-
-class _JobNotFoundError(SourceUnavailableError):
-    """The server does not know the job (anymore)."""
 
 
 class _Item(BaseModel):
@@ -92,21 +88,24 @@ def _rpc_answer(response: httpx.Response) -> object:
 
 
 def _tool_answer(response: httpx.Response) -> object:
-    """What the tool returned: JSON, inside the text of the answer. Raises SourceUnavailableError for an error inside
-    a 200. The error text is not repeated: it is the server's, and may carry anything."""
+    """What the tool returned: JSON, inside the text of the answer. Raises AppError for an error inside a 200. The
+    error text is not repeated: it is the server's, and may carry anything."""
     answer = _rpc_answer(response)
     result = answer.get("result") if isinstance(answer, dict) else None
     content = result.get("content") if isinstance(result, dict) else None
     first = content[0] if isinstance(content, list) and content else None
     text = first.get("text") if isinstance(first, dict) else None
-    if isinstance(result, dict) and result.get("isError") and isinstance(text, str) and _NOT_FOUND in text:
-        raise _JobNotFoundError("job not found")
-    if not isinstance(result, dict) or result.get("isError") or not isinstance(text, str):
-        raise SourceUnavailableError("error inside a 200 answer")
+    failed = isinstance(result, dict) and result.get("isError")
+    if failed and isinstance(text, str) and _NOT_FOUND in text:
+        raise AppError("solides", ErrorKind.job_not_found, status=200)
+    if failed or (isinstance(answer, dict) and answer.get("error")):
+        raise AppError("solides", ErrorKind.server_error, "error inside the answer", status=200)
+    if not isinstance(text, str):
+        raise layout_changed("solides", "no tool answer")
     try:
         value: object = json.loads(text)
     except ValueError:
-        raise SourceUnavailableError("tool answer is not JSON: layout changed") from None
+        raise layout_changed("solides", "tool answer is not JSON") from None
     return value
 
 
@@ -122,7 +121,7 @@ class SolidesSource(TermSearchSource):
         response = self._ok(await self._call("buscar_vagas", {"title": term, "take": _PAGE_SIZE}))
         try:
             answer = _tool_answer(response)
-        except SourceUnavailableError:
+        except AppError:
             self._breaker.record_failure()
             raise
         return self._list_in(answer, "vagas")
@@ -143,16 +142,18 @@ class SolidesSource(TermSearchSource):
         """The whole description, or a closed job when the server no longer finds it. An error here is of this job only:
         it must not stop the search."""
         if not self._breaker.allow():
-            raise CircuitOpenError
+            raise AppError(self.name, ErrorKind.circuit_open)
         response = await self._call("detalhar_vaga", {"id": job.id})
         if response.status_code != 200:
-            raise SourceUnavailableError(f"status {response.status_code}")
+            raise refused(self.name, response)
         try:
             return _Details.model_validate(_tool_answer(response)).details()
-        except _JobNotFoundError:
+        except AppError as e:
+            if e.kind is not ErrorKind.job_not_found:
+                raise
             return _REMOVED
         except ValidationError:
-            raise SourceUnavailableError("no description in the job details") from None
+            raise layout_changed(self.name, "no description in the job details") from None
 
     async def _call(self, tool: str, arguments: dict[str, object]) -> httpx.Response:
         """The answer of a tool, with any status but a block. A session the server forgot (404) is opened again once;

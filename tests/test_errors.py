@@ -5,6 +5,7 @@ import pytest
 
 from app.channels.base import unanswered
 from app.errors import CATALOG, AppError, ErrorKind, Remedy, Service, from_status
+from app.schemas.job import SOURCE_LABELS, Source
 from app.services.dispatcher import Dispatcher
 from app.services.messages import job_message
 from app.utils.retry import retrying
@@ -22,6 +23,7 @@ from tests.helpers import FakeNotifier, job
         (429, "rate_limited", Remedy.retry),
         (500, "server_error", Remedy.retry),
         (503, "server_error", Remedy.retry),
+        (999, "rate_limited", Remedy.retry),
     ],
 )
 def test_a_status_has_the_same_kind_in_every_service(service: Service, status: int, kind: str, remedy: Remedy) -> None:
@@ -30,6 +32,22 @@ def test_a_status_has_the_same_kind_in_every_service(service: Service, status: i
     assert (error.id, error.status, error.retry_after) == (f"{service}.{kind}", status, 5)
     assert error.remedy is remedy
     assert str(error) == f"{service}.{kind}: status {status}: retry after 5s: why"
+
+
+@pytest.mark.parametrize("source", SOURCE_LABELS)
+@pytest.mark.parametrize("status", [204, 302])
+def test_a_status_that_is_no_error_is_another_layout(source: Source, status: int) -> None:
+    error = from_status(source, status)
+
+    assert str(error) == f"{source}.layout_changed: status {status}"
+    assert not error.blocked
+
+
+@pytest.mark.parametrize("source", SOURCE_LABELS)
+def test_what_stops_the_read_of_a_source(source: Source) -> None:
+    blocks = {kind for kind in CATALOG[source] if AppError(source, kind).blocked}
+
+    assert blocks == {ErrorKind.rate_limited, ErrorKind.forbidden, ErrorKind.circuit_open}
 
 
 def test_an_error_out_of_the_catalogue_is_a_bug() -> None:

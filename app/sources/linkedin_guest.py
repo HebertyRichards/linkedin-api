@@ -11,10 +11,10 @@ from html.parser import HTMLParser
 import httpx
 from pydantic import ValidationError
 
-from app.errors import CircuitOpenError, SourceBlockedError, SourceUnavailableError
+from app.errors import AppError, ErrorKind
 from app.schemas.job import Job, JobDetails, Source
+from app.sources.base import layout_changed, refused, unreachable
 from app.utils.circuit_breaker import CircuitBreaker
-from app.utils.retry import parse_retry_after
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,6 @@ DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{id}"
 PAGE_SIZE = 10
 MAX_PAGES = 3
 _TIMEOUT_SECONDS = 10.0
-_BLOCKED_STATUS = {429, 999}
 _URN_PREFIX = "urn:li:jobPosting:"
 _HEADERS = {"User-Agent": "linkedin-api-job-alert/0.1", "Accept": "text/html"}
 _FIELDS = {
@@ -143,7 +142,7 @@ def parse_details(html: str) -> JobDetails:
             **parser.criteria,
         )
     except ValidationError:
-        raise SourceUnavailableError("job page without a description: markup changed or a challenge page") from None
+        raise layout_changed("linkedin", "job page without a description") from None
 
 
 def parse_cards(html: str) -> tuple[list[Job], int]:
@@ -158,7 +157,7 @@ def parse_cards(html: str) -> tuple[list[Job], int]:
     parser.close()
     if not parser.cards:
         if parser.tags:
-            raise SourceUnavailableError("unrecognized page: markup changed or a challenge page")
+            raise layout_changed("linkedin", "no job card in the page")
         return [], 0
     jobs: list[Job] = []
     for card in parser.cards:
@@ -174,7 +173,7 @@ def parse_cards(html: str) -> tuple[list[Job], int]:
         except ValidationError:
             logger.warning("Skipped a job card that failed validation (markup changed?)")
     if not jobs:
-        raise SourceUnavailableError(f"none of the {len(parser.cards)} job cards passed validation: markup changed")
+        raise layout_changed("linkedin", f"none of the {len(parser.cards)} job cards passed validation")
     return jobs, len(parser.cards)
 
 
@@ -193,7 +192,7 @@ class LinkedInGuestSource:
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
         # Results are not sorted by date, so the whole window is read instead of only the first page.
         if not self._breaker.allow():
-            raise CircuitOpenError
+            raise AppError(self.name, ErrorKind.circuit_open)
         jobs: list[Job] = []
         for page in range(MAX_PAGES):
             if page:
@@ -209,21 +208,24 @@ class LinkedInGuestSource:
         """One job page. Only a block answer touches the breaker: a page that fails to parse must not
         stop the search itself. An open circuit counts as a block, so the caller holds the job."""
         if not self._breaker.allow():
-            raise CircuitOpenError
+            raise AppError(self.name, ErrorKind.circuit_open)
         self.requests += 1
         try:
             response = await self._client.get(DETAIL_URL.format(id=job.id), headers=_HEADERS, timeout=_TIMEOUT_SECONDS)
         except httpx.HTTPError as e:
-            raise SourceUnavailableError(f"network error: {type(e).__name__}") from e
-        if response.status_code in _BLOCKED_STATUS:
-            retry_after = parse_retry_after(response.headers.get("retry-after"))
-            self._breaker.trip(retry_after)
-            raise SourceBlockedError(response.status_code, retry_after)
+            raise unreachable(self.name, e) from e
         if response.status_code == 404:
             return _REMOVED
         if response.status_code != 200:
-            raise SourceUnavailableError(f"status {response.status_code}")
+            raise self._refused(response)
         return parse_details(response.text)
+
+    def _refused(self, response: httpx.Response) -> AppError:
+        """The error of an answer that is not a 200. A block opens the breaker, in the search and in a job page."""
+        error = refused(self.name, response)
+        if error.blocked:
+            self._breaker.trip(error.retry_after)
+        return error
 
     async def _fetch_page(
         self, keywords: str, location: str, window_seconds: int | None, *, start: int
@@ -236,20 +238,18 @@ class LinkedInGuestSource:
             response = await self._client.get(SEARCH_URL, params=params, headers=_HEADERS, timeout=_TIMEOUT_SECONDS)
         except httpx.HTTPError as e:
             self._breaker.record_failure()
-            raise SourceUnavailableError(f"network error: {type(e).__name__}") from e
+            raise unreachable(self.name, e) from e
 
-        if response.status_code in _BLOCKED_STATUS:
-            retry_after = parse_retry_after(response.headers.get("retry-after"))
-            self._breaker.trip(retry_after)
-            raise SourceBlockedError(response.status_code, retry_after)
         if start and response.status_code == 400:
             # Asking past the last page.
             return [], 0
         if response.status_code != 200:
-            self._breaker.record_failure()
-            raise SourceUnavailableError(f"status {response.status_code}")
+            error = self._refused(response)
+            if not error.blocked:
+                self._breaker.record_failure()
+            raise error
         try:
             return parse_cards(response.text)
-        except SourceUnavailableError:
+        except AppError:
             self._breaker.record_failure()
             raise

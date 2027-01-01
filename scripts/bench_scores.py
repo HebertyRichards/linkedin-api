@@ -17,7 +17,7 @@ from collections import Counter
 import httpx
 
 from app.config.settings import get_settings
-from app.errors import SourceUnavailableError, UnusableReplyError
+from app.errors import AppError, UnusableReplyError
 from app.services.ai import build_ai
 from app.services.profile import load_profile
 from app.services.tailor import MIN_SCORE
@@ -36,7 +36,7 @@ async def bench(limit: int) -> None:
         for source in sources:
             try:
                 jobs = await source.fetch_recent(settings.searches[0], settings.job_location, window_seconds=None)
-            except SourceUnavailableError as e:
+            except AppError as e:
                 print(f"{source.name}: busca indisponível ({e})")
                 continue
             for index, job in enumerate(jobs[:limit]):
@@ -44,7 +44,7 @@ async def bench(limit: int) -> None:
                     await asyncio.sleep(random.uniform(5.0, 10.0))  # noqa: S311  same spacing as the worker
                 try:
                     details = await source.fetch_details(job)
-                except SourceUnavailableError as e:
+                except AppError as e:
                     print(f"{source.name} {job.title}: página indisponível ({e})")
                     continue
                 if details.closed:

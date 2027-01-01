@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.channels.base import Message
-from app.errors import AppError, ErrorKind, SourceUnavailableError
+from app.errors import AppError, ErrorKind, from_status
 from app.schemas.job import Job
 from app.services.dispatcher import Dispatcher
 from app.sources.workable import WorkableSource
@@ -19,7 +19,7 @@ from app.state.seen_store import SeenStore
 from tests.helpers import Clock, FakeAssessor, FakeNotifier, FakeSource, assessment, job, make_watcher
 from tests.test_workable_source import answer, item
 
-BLOCKED = SourceUnavailableError("blocked (429)", blocked=True)
+BLOCKED = from_status("linkedin", 429)
 HOUR = 3600
 
 
@@ -31,7 +31,7 @@ class _Board(FakeSource):
         super().__init__([[]])
         self._clock = clock
         self.posted: list[tuple[Job, datetime]] = []
-        self.down: dict[str, SourceUnavailableError] = {}
+        self.down: dict[str, AppError] = {}
         self.asked: list[tuple[str, int | None]] = []
 
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
@@ -130,7 +130,7 @@ async def test_a_search_that_is_always_blocked_does_not_starve_the_others() -> N
 async def test_a_failure_that_is_not_a_block_keeps_the_order() -> None:
     clock = Clock()
     board = _Board(clock)
-    board.down = {"a": SourceUnavailableError("status 500")}
+    board.down = {"a": from_status("linkedin", 500)}
     watcher = make_watcher(board, [FakeNotifier("email")], clock=clock, searches=["a", "b"])
 
     for _ in range(2):

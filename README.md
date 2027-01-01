@@ -109,7 +109,7 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   diz em qual requisição da leitura ele veio e a espera pedida pelo site (`Retry-After`), em segundos. Os logs vão para
   o stdout.
 - **O log conta o que houve com cada vaga** pela chave dela (`fonte:id`): `Delivered via telegram jobs=gupy:123` na
-  entrega e, na que ficou sem nota, a causa: `Page blocked`, `Page unavailable`, `AI quota`, `AI error` ou
+  entrega e, na que ficou para a próxima leitura, a causa: `Page blocked`, `Page unavailable`, `AI quota`, `AI error` ou
   `AI reply unusable`. Cada linha traz também o nome do serviço (`SERVICE_NAME`).
 - **`STATE_FILE` preenchida e o arquivo não existe:** um aviso no log ao subir. É normal só na primeira vez; depois de um
   deploy, quer dizer que o serviço está sem o volume.
@@ -405,7 +405,7 @@ ainda não vista com nota 50 ou mais gera um aviso. Para parar, Ctrl+C.
 
 | Dependência | Circuit breaker | Novas tentativas |
 |---|---|---|
-| Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 429/999. Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
+| Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 403/429/999. Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
 | Busca da Gupy, do Remotar, do Himalayas, do Workable, da Sólides e do InfoJobs | Igual ao do LinkedIn, abrindo na hora com 403/429; um breaker para cada | Nenhuma; o próximo ciclo é a nova tentativa. Na Sólides, uma sessão expirada é reaberta uma vez |
 | Resend | Abre depois de 5 falhas, por 60 s | 3 tentativas em erro de rede, 429 e 5xx. A `Idempotency-Key` deixa repetir sem risco de duplicar |
 | Evolution | Abre depois de 5 falhas, por 30 s | 3 tentativas, só quando a requisição não chegou a sair (erro de conexão), em 429 ou em 5xx. Timeout de leitura nunca é repetido, porque a mensagem pode ter ido. Uma resposta que pede espera maior que 30 s passa o aviso para o próximo canal |

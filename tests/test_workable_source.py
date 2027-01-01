@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from app.errors import SourceUnavailableError
+from app.errors import AppError
 from app.schemas.job import Job
 from app.sources.workable import WorkableSource
 
@@ -162,14 +162,14 @@ async def test_a_job_found_by_two_terms_comes_once() -> None:
 async def test_answer_where_no_job_is_recognized_is_a_failure() -> None:
     # A renamed field makes every item invalid: that is a layout change, not "no new jobs".
     async with serving(answer(item("abc001", created=None), item("abc002", created=None))) as client:
-        with pytest.raises(SourceUnavailableError, match="no job recognized"):
+        with pytest.raises(AppError, match="no job recognized"):
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
 
 async def test_answer_where_no_job_has_a_description_is_a_failure() -> None:
     # The description renamed or gone: every job would be scored on its title alone, so it is a layout change.
     async with serving(answer(item("abc001", description=None), item("abc002", description="<p> </p>"))) as client:
-        with pytest.raises(SourceUnavailableError, match="no job description"):
+        with pytest.raises(AppError, match="no job description"):
             await source(client).fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -183,11 +183,11 @@ async def test_block_answer_opens_the_circuit(status: int) -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         workable = source(client)
-        with pytest.raises(SourceUnavailableError) as blocked:
+        with pytest.raises(AppError) as blocked:
             await workable.fetch_recent("python OR django", "Brazil", window_seconds=3600)
         assert blocked.value.blocked
         assert blocked.value.retry_after == 120
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await workable.fetch_recent("python", "Brazil", window_seconds=3600)
 
     assert len(requests) == 1
@@ -199,16 +199,16 @@ async def test_other_status_and_network_error_are_failures() -> None:
 
     async with serving(answer(), status=500) as client:
         workable = source(client)
-        with pytest.raises(SourceUnavailableError, match="status 500") as failed:
+        with pytest.raises(AppError, match="status 500") as failed:
             await workable.fetch_recent("python", "Brazil", window_seconds=3600)
         assert not failed.value.blocked
     async with httpx.AsyncClient(transport=httpx.MockTransport(broken)) as client:
         workable = source(client)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError, match="network error: ConnectError") as failed:
+            with pytest.raises(AppError, match="network: ConnectError") as failed:
                 await workable.fetch_recent("python", "Brazil", window_seconds=3600)
             assert not failed.value.blocked
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await workable.fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -225,10 +225,10 @@ async def test_answer_without_the_job_list_is_a_failure(response: httpx.Response
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
         workable = source(client)
         for _ in range(3):
-            with pytest.raises(SourceUnavailableError, match="layout changed") as failed:
+            with pytest.raises(AppError, match="layout_changed") as failed:
                 await workable.fetch_recent("python", "Brazil", window_seconds=3600)
             assert not failed.value.blocked
-        with pytest.raises(SourceUnavailableError, match="circuit open"):
+        with pytest.raises(AppError, match="circuit_open"):
             await workable.fetch_recent("python", "Brazil", window_seconds=3600)
 
 
@@ -257,7 +257,7 @@ async def test_details_come_from_the_search_without_a_request() -> None:
         details = await workable.fetch_details(published)
         closed = await workable.fetch_details(closed_job)
         title_only = await workable.fetch_details(no_description)
-        with pytest.raises(SourceUnavailableError) as missing:
+        with pytest.raises(AppError) as missing:
             await workable.fetch_details(Job(id="zzz999", title="Not searched", source="workable"))
 
     # Requirements appended after the description.
@@ -273,5 +273,6 @@ async def test_details_come_from_the_search_without_a_request() -> None:
     )
     # Scored on its title (low, so dropped) instead of failing its page until it is given up unseen.
     assert title_only.description == "Desenvolvedor Python"
+    assert missing.value.id == "workable.details_missing"
     assert not missing.value.blocked
     assert len(requests) == 1
