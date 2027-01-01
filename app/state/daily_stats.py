@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 from app.config.settings import Channel
+from app.errors import AppError, error_name
 from app.schemas.job import SentJob, Source, clip
 from app.state.seen_store import write_atomic
 from app.utils.local_time import LOCAL
@@ -21,7 +22,7 @@ _MAX_EXAMPLE = 300
 
 
 class Failure(BaseModel):
-    """The log lines of one kind: same level, place, text and subject (source, channel or model)."""
+    """The log lines of one kind: same level, place, text, subject (source, channel or model) and error id."""
 
     level: int
     logger: str
@@ -101,15 +102,20 @@ class DailyStats:
 
     def failed(self, record: logging.LogRecord) -> None:
         # The first text argument says what failed: a source, a channel, a model, or a job key cut to its source.
-        first = record.args[0] if isinstance(record.args, tuple) and record.args else None
+        args = record.args if isinstance(record.args, tuple) else ()
+        first = args[0] if args else None
         subject = first.partition(":")[0] if isinstance(first, str) else ""
         text = record.getMessage()
-        if record.exc_info and record.exc_info[0]:
-            text = f"{text} ({record.exc_info[0].__name__})"
+        raised = record.exc_info[1] if record.exc_info else None
+        if raised is not None:
+            text = f"{text} ({error_name(raised)})"
+        kind = f"{record.levelno}|{record.name}|{record.msg}|{subject}"
+        if error := next((arg for arg in (*args, raised) if isinstance(arg, AppError)), None):
+            kind += f"|{error.id}"
         now = self._now()
         example = clip(redact(text), _MAX_EXAMPLE)
         failure = self.today().failures.setdefault(
-            f"{record.levelno}|{record.name}|{record.msg}|{subject}",
+            kind,
             Failure(level=record.levelno, logger=record.name, last_at=now, example=example),
         )
         failure.count += 1

@@ -1,8 +1,15 @@
+import asyncio
+import logging
 from datetime import UTC, datetime
 
+import httpx
+import pytest
+
+from app.channels.telegram import TelegramInbox
+from app.errors import AppError, ErrorKind
 from app.services.commands import HELP, Commands
 from app.services.watcher import DigestResult, ListResult
-from tests.helpers import Clock
+from tests.helpers import TELEGRAM, TELEGRAM_TOKEN, Clock, make_settings
 
 
 class FakeInbox:
@@ -94,3 +101,60 @@ async def test_vagas_with_the_source_down_says_so() -> None:
     runner.listing = None
     await Commands(inbox, runner).handle("/vagas")
     assert inbox.replies[-1].startswith("Não consegui listar as vagas agora")
+
+
+# --- the reading loop ---
+
+
+async def _run_until(commands: Commands, done: asyncio.Event) -> None:
+    task = asyncio.create_task(commands.run())
+    try:
+        await asyncio.wait_for(done.wait(), timeout=2)
+    finally:
+        task.cancel()
+
+
+@pytest.mark.parametrize(
+    ("status", "level"), [(401, logging.ERROR), (403, logging.ERROR), (409, logging.WARNING), (500, logging.WARNING)]
+)
+async def test_a_refused_key_is_an_error_an_outage_a_warning_and_both_keep_reading(
+    status: int, level: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    reads, read_again = 0, asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal reads
+        reads += 1
+        if reads == 3:
+            read_again.set()
+        return httpx.Response(status, json={"ok": False, "description": f"bot {TELEGRAM_TOKEN}"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        inbox = TelegramInbox(client, make_settings(**TELEGRAM), poll_seconds=0)
+        await _run_until(Commands(inbox, FakeRunner(None), error_pause=0), read_again)
+
+    records = [r for r in caplog.records if r.name == "app.services.commands"]
+    assert records and {r.levelno for r in records} == {level}
+    assert all(r.exc_info is None for r in records)  # a known failure: one line, no traceback
+    assert TELEGRAM_TOKEN not in "".join(r.getMessage() for r in records)
+
+
+@pytest.mark.parametrize("error", [KeyError("bug"), AppError("email", ErrorKind.network)], ids=["bug", "other-service"])
+async def test_an_error_it_does_not_know_is_logged_as_a_bug_and_never_ends_the_loop(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    read_again = asyncio.Event()
+
+    class BrokenInbox(FakeInbox):
+        reads = 0
+
+        async def receive(self) -> list[str]:
+            self.reads += 1
+            if self.reads == 2:
+                read_again.set()
+            raise error
+
+    await _run_until(Commands(BrokenInbox(), FakeRunner(None), error_pause=0), read_again)
+
+    assert caplog.records[0].getMessage() == "Telegram commands failed"
+    assert caplog.records[0].exc_info is not None

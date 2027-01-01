@@ -430,12 +430,14 @@ Números que o código segue; mudar um deles é mudar uma regra.
 | Gupy, Remotar, Himalayas, Workable, Sólides | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
 | IA | 3 falhas | 60 s, dobrando até 60 min | 429 com `Retry-After` longo (cota) abre pelo tempo informado; JSON inválido do modelo (200 ou 400) não é falha; erro do provedor dentro de um 200 é |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |
-| Evolution | 5 falhas | 30 s | sem idempotência: repete só se a conexão falhou antes do envio, ou em 5xx |
+| Evolution | 5 falhas | 30 s | sem idempotência: repete só se a conexão falhou antes do envio, em 429 ou em 5xx; com `Retry-After` acima de 30 s, a reserva assume |
 | Telegram | 5 falhas | 30 s | 429 com `retry_after` até 30 s espera e repete; acima disso, a reserva assume |
 
 - Ciclo a cada `POLL_INTERVAL_SECONDS` (padrão 1800, mínimo 60), com ±20% de variação.
 - Canais: até 2 novas tentativas, com espera crescente, só em erro de rede, 429 ou 5xx; nunca em timeout de leitura
-  da Evolution, que pode duplicar a mensagem.
+  da Evolution ou do Telegram, que pode duplicar a mensagem.
+- Cada falha de canal tem um id, `serviço.tipo` (`email.unauthorized`), do catálogo em `app/errors.py` (ADR 0018). O
+  tipo decide se a chamada é repetida e se o log é erro ou aviso, e o relatório do dia (BR-023) conta cada id à parte.
 - Descrição cortada em 6.000 caracteres antes da IA; notas guardadas em memória para até 500 vagas e currículos
   ajustados para até 100, para uma nova tentativa não gastar cota.
 

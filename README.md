@@ -395,8 +395,8 @@ ainda não vista com nota 50 ou mais gera um aviso. Para parar, Ctrl+C.
 | Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 429/999. Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
 | Busca da Gupy, do Remotar, do Himalayas, do Workable, da Sólides e do InfoJobs | Igual ao do LinkedIn, abrindo na hora com 403/429; um breaker para cada | Nenhuma; o próximo ciclo é a nova tentativa. Na Sólides, uma sessão expirada é reaberta uma vez |
 | Resend | Abre depois de 5 falhas, por 60 s | 3 tentativas em erro de rede, 429 e 5xx. A `Idempotency-Key` deixa repetir sem risco de duplicar |
-| Evolution | Abre depois de 5 falhas, por 30 s | 3 tentativas, só quando a requisição não chegou a sair (erro de conexão) ou em 5xx. Timeout de leitura nunca é repetido, porque a mensagem pode ter ido |
-| Telegram | Abre depois de 5 falhas, por 30 s | Igual à Evolution, mais o 429 com `retry_after` de até 30 s. Espera maior passa o aviso para o próximo canal |
+| Evolution | Abre depois de 5 falhas, por 30 s | 3 tentativas, só quando a requisição não chegou a sair (erro de conexão), em 429 ou em 5xx. Timeout de leitura nunca é repetido, porque a mensagem pode ter ido. Uma resposta que pede espera maior que 30 s passa o aviso para o próximo canal |
+| Telegram | Abre depois de 5 falhas, por 30 s | Igual à Evolution |
 
 Antes de enviar pelo WhatsApp, o worker confere `GET /instance/connectionState/<instance>`. Com o celular desconectado,
 o aviso vai direto para o próximo canal. O WhatsApp também tem um limite próprio de 6 mensagens por hora; acima disso, o

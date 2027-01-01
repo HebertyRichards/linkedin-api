@@ -4,12 +4,12 @@ from collections import deque
 
 import httpx
 
-from app.channels.base import Message
+from app.channels.base import MAX_WAIT_SECONDS, Message, asks_long_wait, unanswered
 from app.config.settings import Channel, Settings
-from app.errors import ChannelRejectedError, ChannelUnavailableError, RetryableError
+from app.errors import AppError, ErrorKind, Remedy, from_status
 from app.utils.circuit_breaker import CircuitBreaker
-from app.utils.mask import mask_phone, redact
-from app.utils.retry import retrying
+from app.utils.mask import mask_phone
+from app.utils.retry import parse_retry_after, retrying
 
 logger = logging.getLogger(__name__)
 
@@ -17,8 +17,6 @@ _TIMEOUT_SECONDS = 15.0
 _ATTEMPTS = 3
 # Messages the bot starts are what gets a Baileys number banned; a burst looks like bulk sending.
 HOURLY_CAP = 6
-# Raised before the request is written: nothing reached Evolution, so repeating cannot duplicate.
-_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class WhatsAppNotifier:
@@ -46,32 +44,24 @@ class WhatsAppNotifier:
 
     async def send(self, message: Message) -> None:
         if not self._within_hourly_cap():
-            raise ChannelUnavailableError(f"hourly cap of {self._hourly_cap} messages reached")
+            raise AppError("whatsapp", ErrorKind.hourly_cap, f"{self._hourly_cap} messages sent")
         if not self._breaker.allow():
-            raise ChannelUnavailableError("circuit open")
+            raise AppError("whatsapp", ErrorKind.circuit_open)
         try:
             state = await self._connection_state()
             if state != "open":
-                # Evolution answered; it is the phone session that is down (QR code needs a new scan).
-                self._breaker.record_success()
-                raise ChannelUnavailableError(f"instance not connected (state: {state})")
-            response = await retrying(
-                lambda: self._post_text(message.text), attempts=_ATTEMPTS, base_delay=self._retry_base_delay
+                raise AppError("whatsapp", ErrorKind.not_connected, f"state {state}")
+            await self._call(
+                "POST", "message/sendText", {"number": self._recipient, "text": message.text, "linkPreview": False}
             )
-        except ChannelRejectedError:
-            self._breaker.record_success()
+        except AppError as e:
+            if e.remedy is Remedy.fix or e.kind is ErrorKind.not_connected or asks_long_wait(e):
+                self._breaker.record_success()  # Evolution answered: none of these is an outage
+            else:
+                self._breaker.record_failure()
             raise
-        except RetryableError as e:
-            self._breaker.record_failure()
-            raise ChannelUnavailableError(str(e)) from e
-        except httpx.HTTPError as e:
-            # The request may have reached Evolution: repeating could deliver the message twice.
-            self._breaker.record_failure()
-            raise ChannelUnavailableError(f"no answer: {type(e).__name__}") from e
 
         self._breaker.record_success()
-        if response.is_error:
-            raise ChannelRejectedError(f"status {response.status_code}: {redact(response.text[:300])}")
         self._sent_at.append(time.monotonic())
         logger.info("WhatsApp accepted for %s", mask_phone(self._recipient))
 
@@ -81,40 +71,34 @@ class WhatsAppNotifier:
             self._sent_at.popleft()
         return len(self._sent_at) < self._hourly_cap
 
-    def _headers(self) -> dict[str, str]:
-        return {"apikey": self._api_key.get_secret_value()}
-
     async def _connection_state(self) -> str:
-        try:
-            response = await self._client.get(
-                f"{self._base_url}/instance/connectionState/{self._instance}",
-                headers=self._headers(),
-                timeout=_TIMEOUT_SECONDS,
-            )
-        except httpx.HTTPError as e:
-            raise RetryableError(f"connection state: {type(e).__name__}") from e
-        if response.status_code >= 500:
-            raise RetryableError(f"connection state: status {response.status_code}")
-        if response.is_error:
-            raise ChannelRejectedError(
-                f"connection state: status {response.status_code}: {redact(response.text[:300])}"
-            )
+        response = await self._call("GET", "instance/connectionState")
         try:
             state = response.json()["instance"]["state"]
         except (ValueError, KeyError, TypeError):
             return "unknown"
         return state if isinstance(state, str) else "unknown"
 
-    async def _post_text(self, text: str) -> httpx.Response:
+    async def _call(self, method: str, path: str, body: dict[str, object] | None = None) -> httpx.Response:
+        return await retrying(
+            lambda: self._request(method, path, body),
+            attempts=_ATTEMPTS,
+            base_delay=self._retry_base_delay,
+            max_wait=MAX_WAIT_SECONDS,
+        )
+
+    async def _request(self, method: str, path: str, body: dict[str, object] | None) -> httpx.Response:
         try:
-            response = await self._client.post(
-                f"{self._base_url}/message/sendText/{self._instance}",
-                headers=self._headers(),
-                json={"number": self._recipient, "text": text, "linkPreview": False},
+            response = await self._client.request(
+                method,
+                f"{self._base_url}/{path}/{self._instance}",
+                headers={"apikey": self._api_key.get_secret_value()},
+                json=body,
                 timeout=_TIMEOUT_SECONDS,
             )
-        except _NOT_SENT as e:
-            raise RetryableError(f"network error: {type(e).__name__}") from e
-        if response.status_code >= 500:
-            raise RetryableError(f"status {response.status_code}")
+        except httpx.HTTPError as e:
+            raise unanswered("whatsapp", path, e) from e
+        if response.is_error:
+            wait = parse_retry_after(response.headers.get("retry-after"))
+            raise from_status("whatsapp", response.status_code, f"{path}: {response.text[:300]}", retry_after=wait)
         return response

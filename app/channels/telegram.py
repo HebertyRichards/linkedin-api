@@ -5,11 +5,10 @@ from collections.abc import Sequence
 
 import httpx
 
-from app.channels.base import Message
+from app.channels.base import MAX_WAIT_SECONDS, Message, asks_long_wait, unanswered
 from app.config.settings import Channel, Settings
-from app.errors import ChannelRejectedError, ChannelUnavailableError, RetryableError
+from app.errors import AppError, ErrorKind, Remedy, from_status
 from app.utils.circuit_breaker import CircuitBreaker
-from app.utils.mask import redact
 from app.utils.retry import retrying
 
 logger = logging.getLogger(__name__)
@@ -21,10 +20,6 @@ MAX_TEXT = 4096  # sendMessage limit, counted after the HTML is parsed: the raw 
 MAX_CAPTION = 1024
 # Telegram asks for at most one message per second in one chat.
 FILE_SPACING_SECONDS = 1.0
-# A longer 429 wait would hold the whole cycle: the next channel takes the message instead.
-_MAX_WAIT_SECONDS = 30.0
-# Raised before the request is written: nothing reached Telegram, so repeating cannot duplicate.
-_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _NO_PREVIEW = json.dumps({"is_disabled": True})
 
 
@@ -42,9 +37,9 @@ def chunks(blocks: Sequence[str], limit: int = MAX_TEXT) -> list[str]:
 def _description(response: httpx.Response) -> str:
     try:
         description = response.json().get("description")
-    except ValueError:
+    except (ValueError, AttributeError):  # not JSON, or JSON that is not an object
         description = None
-    return redact(str(description) if description else response.text[:300])
+    return str(description) if description else response.text[:300]
 
 
 def _retry_after(response: httpx.Response) -> float | None:
@@ -53,6 +48,12 @@ def _retry_after(response: httpx.Response) -> float | None:
     except (ValueError, KeyError, TypeError):
         return None
     return float(value) if isinstance(value, int | float) else None
+
+
+def _refused(method: str, response: httpx.Response) -> AppError:
+    return from_status(
+        "telegram", response.status_code, f"{method}: {_description(response)}", retry_after=_retry_after(response)
+    )
 
 
 class TelegramNotifier:
@@ -81,7 +82,7 @@ class TelegramNotifier:
 
     async def send(self, message: Message) -> None:
         if not self._breaker.allow():
-            raise ChannelUnavailableError("circuit open")
+            raise AppError("telegram", ErrorKind.circuit_open)
         texts = chunks(message.telegram_blocks)
         try:
             for text in texts:
@@ -96,17 +97,12 @@ class TelegramNotifier:
                     {"chat_id": self._chat_id, "caption": attachment.label[:MAX_CAPTION]},
                     {"document": (attachment.filename, attachment.content, attachment.media_type)},
                 )
-        except (ChannelRejectedError, ChannelUnavailableError):
-            self._breaker.record_success()  # Telegram answered: the refusal or the wait is not an outage
+        except AppError as e:
+            if e.remedy is Remedy.fix or asks_long_wait(e):
+                self._breaker.record_success()  # Telegram answered: the refusal or the wait is not an outage
+            else:
+                self._breaker.record_failure()
             raise
-        except RetryableError as e:
-            self._breaker.record_failure()
-            raise ChannelUnavailableError(str(e)) from e
-        except httpx.HTTPError as e:
-            # The request may have reached Telegram: repeating could deliver it twice.
-            # Never str(e): the URL holds the token.
-            self._breaker.record_failure()
-            raise ChannelUnavailableError(f"no answer: {type(e).__name__}") from e
 
         self._breaker.record_success()
         logger.info("Telegram accepted: %d message(s), %d file(s)", len(texts), len(message.attachments))
@@ -114,15 +110,14 @@ class TelegramNotifier:
     async def _call(
         self, method: str, data: dict[str, str], files: dict[str, tuple[str, bytes, str]] | None = None
     ) -> None:
-        response = await retrying(
-            lambda: self._post(method, data, files), attempts=_ATTEMPTS, base_delay=self._retry_base_delay
+        await retrying(
+            lambda: self._post(method, data, files),
+            attempts=_ATTEMPTS,
+            base_delay=self._retry_base_delay,
+            max_wait=MAX_WAIT_SECONDS,
         )
-        if response.is_error:
-            raise ChannelRejectedError(f"{method}: status {response.status_code}: {_description(response)}")
 
-    async def _post(
-        self, method: str, data: dict[str, str], files: dict[str, tuple[str, bytes, str]] | None
-    ) -> httpx.Response:
+    async def _post(self, method: str, data: dict[str, str], files: dict[str, tuple[str, bytes, str]] | None) -> None:
         try:
             response = await self._client.post(
                 f"{_API}/bot{self._token.get_secret_value()}/{method}",
@@ -130,16 +125,10 @@ class TelegramNotifier:
                 files=files,
                 timeout=_TIMEOUT_SECONDS,
             )
-        except _NOT_SENT as e:
-            raise RetryableError(f"{method}: network error: {type(e).__name__}") from e
-        if response.status_code == 429:
-            wait = _retry_after(response)
-            if wait is None or wait > _MAX_WAIT_SECONDS:
-                raise ChannelUnavailableError(f"{method}: rate limited (retry after {wait}s)")
-            raise RetryableError(f"{method}: status 429", wait)
-        if response.status_code >= 500:
-            raise RetryableError(f"{method}: status {response.status_code}")
-        return response
+        except httpx.HTTPError as e:
+            raise unanswered("telegram", method, e) from e
+        if response.is_error:
+            raise _refused(method, response)
 
 
 # Long polling: Telegram holds getUpdates open until a message arrives or this many seconds pass.
@@ -158,7 +147,7 @@ class TelegramInbox:
         self._offset: int | None = None
 
     async def receive(self) -> list[str]:
-        """The texts sent from TELEGRAM_CHAT_ID since the last call. Raises ChannelUnavailableError."""
+        """The texts sent from TELEGRAM_CHAT_ID since the last call. Raises an AppError of Telegram."""
         if self._offset is None:
             # A command sent while the worker was down is dropped: a deploy never runs one.
             last = await self._updates(offset=-1, poll_timeout=0)
@@ -183,46 +172,44 @@ class TelegramInbox:
         return texts
 
     async def reply(self, text: str) -> None:
-        """Plain text to TELEGRAM_CHAT_ID. Raises ChannelUnavailableError."""
-        response = await self._post("sendMessage", {"chat_id": self._chat_id, "text": text}, _TIMEOUT_SECONDS)
-        if response.is_error:
-            raise ChannelUnavailableError(f"sendMessage: status {response.status_code}: {_description(response)}")
+        """Plain text to TELEGRAM_CHAT_ID. Raises an AppError of Telegram."""
+        await self._post("sendMessage", {"chat_id": self._chat_id, "text": text}, _TIMEOUT_SECONDS)
 
     async def _updates(self, *, offset: int, poll_timeout: int) -> list[dict[str, object]]:
         data = {"offset": str(offset), "timeout": str(poll_timeout), "allowed_updates": '["message"]'}
         response = await self._post("getUpdates", data, request_timeout=poll_timeout + _TIMEOUT_SECONDS)
-        if response.status_code == 409:
-            raise ChannelUnavailableError("getUpdates: another instance reads this bot (409)")
-        if response.is_error:
-            raise ChannelUnavailableError(f"getUpdates: status {response.status_code}: {_description(response)}")
         try:
             payload = response.json()
         except ValueError as e:
-            raise ChannelUnavailableError("getUpdates: unexpected answer") from e
+            raise AppError("telegram", ErrorKind.layout_changed, "getUpdates") from e
         if not isinstance(payload, dict):
-            raise ChannelUnavailableError("getUpdates: unexpected answer")
+            raise AppError("telegram", ErrorKind.layout_changed, "getUpdates")
         result = payload.get("result")
         if not isinstance(result, list):
-            raise ChannelUnavailableError("getUpdates: unexpected answer")
+            raise AppError("telegram", ErrorKind.layout_changed, "getUpdates")
         updates: list[dict[str, object]] = []
         for raw in result:
             if not isinstance(raw, dict):
-                raise ChannelUnavailableError("getUpdates: unexpected answer")
+                raise AppError("telegram", ErrorKind.layout_changed, "getUpdates")
             update: dict[str, object] = {}
             for key, value in raw.items():
                 if not isinstance(key, str):
-                    raise ChannelUnavailableError("getUpdates: unexpected answer")
+                    raise AppError("telegram", ErrorKind.layout_changed, "getUpdates")
                 update[key] = value
             if not isinstance(update.get("update_id"), int):
-                raise ChannelUnavailableError("getUpdates: unexpected answer")
+                raise AppError("telegram", ErrorKind.layout_changed, "getUpdates")
             updates.append(update)
         return updates
 
     async def _post(self, method: str, data: dict[str, str], request_timeout: float) -> httpx.Response:
         try:
-            return await self._client.post(
+            response = await self._client.post(
                 f"{_API}/bot{self._token.get_secret_value()}/{method}", data=data, timeout=request_timeout
             )
         except httpx.HTTPError as e:
-            # Never str(e): the URL holds the token.
-            raise ChannelUnavailableError(f"{method}: no answer: {type(e).__name__}") from e
+            raise unanswered("telegram", method, e) from e
+        if response.status_code == 409:
+            raise AppError("telegram", ErrorKind.other_instance, method, status=409)
+        if response.is_error:
+            raise _refused(method, response)
+        return response

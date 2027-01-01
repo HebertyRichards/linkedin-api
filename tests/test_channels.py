@@ -7,12 +7,14 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from app.channels.base import Notifier
 from app.channels.email import EmailNotifier
 from app.channels.factory import build_channels
 from app.channels.telegram import MAX_TEXT, TelegramInbox, TelegramNotifier, chunks
 from app.channels.whatsapp import WhatsAppNotifier
 from app.config.logging_config import setup_logging
-from app.errors import ChannelRejectedError, ChannelUnavailableError
+from app.errors import AppError
+from app.services.dispatcher import Dispatcher
 from app.services.messages import job_message
 from app.services.tailor import TailoredFile
 from tests.helpers import DETAILS, TELEGRAM, TELEGRAM_TOKEN, WHATSAPP, FakeTailor, job, make_settings
@@ -86,11 +88,27 @@ async def test_email_refusal_is_rejected_with_the_address_masked() -> None:
         return httpx.Response(403, json={"message": "You can only send testing emails to me@example.com"})
 
     async with client_for(handler) as client:
-        with pytest.raises(ChannelRejectedError) as error:
+        with pytest.raises(AppError, match=r"^email\.forbidden: status 403") as error:
             await EmailNotifier(client, make_settings(), retry_base_delay=0).send(MESSAGE)
 
     assert "me@example.com" not in str(error.value)
     assert "m***@example.com" in str(error.value)
+
+
+async def test_email_read_timeout_is_retried_because_resend_drops_a_repeat() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return httpx.Response(200, json={"id": "email-1"})
+
+    async with client_for(handler) as client:
+        await EmailNotifier(client, make_settings(), retry_base_delay=0).send(MESSAGE)
+
+    assert attempts == 2
 
 
 async def test_email_network_failure_is_unavailable_after_the_retries() -> None:
@@ -102,7 +120,7 @@ async def test_email_network_failure_is_unavailable_after_the_retries() -> None:
         raise httpx.ConnectError("down", request=request)
 
     async with client_for(handler) as client:
-        with pytest.raises(ChannelUnavailableError):
+        with pytest.raises(AppError, match=r"^email\.network: ConnectError$"):
             await EmailNotifier(client, make_settings(), retry_base_delay=0).send(MESSAGE)
 
     assert attempts == 3
@@ -137,7 +155,7 @@ async def test_whatsapp_disconnected_never_tries_to_send() -> None:
         raise AssertionError("must not send while the instance is disconnected")
 
     async with client_for(evolution("close", on_send)) as client:
-        with pytest.raises(ChannelUnavailableError, match="not connected"):
+        with pytest.raises(AppError, match=r"^whatsapp\.not_connected: state close$"):
             await WhatsAppNotifier(client, make_settings(**WHATSAPP), retry_base_delay=0).send(MESSAGE)
 
 
@@ -150,10 +168,24 @@ async def test_whatsapp_read_timeout_is_not_retried() -> None:
         raise httpx.ReadTimeout("no answer", request=request)
 
     async with client_for(evolution("open", on_send)) as client:
-        with pytest.raises(ChannelUnavailableError, match="no answer"):
+        with pytest.raises(AppError, match=r"^whatsapp\.no_answer"):
             await WhatsAppNotifier(client, make_settings(**WHATSAPP), retry_base_delay=0).send(MESSAGE)
 
     assert attempts == 1
+
+
+async def test_whatsapp_connection_state_follows_the_same_rule() -> None:
+    answers = [429, 200]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={})
+        return httpx.Response(answers.pop(0), json={"instance": {"state": "open"}})
+
+    async with client_for(handler) as client:
+        await WhatsAppNotifier(client, make_settings(**WHATSAPP), retry_base_delay=0).send(MESSAGE)
+
+    assert answers == []
 
 
 async def test_whatsapp_connect_error_is_retried() -> None:
@@ -172,11 +204,53 @@ async def test_whatsapp_connect_error_is_retried() -> None:
     assert attempts == 2
 
 
+async def test_whatsapp_rate_limit_waits_and_retries() -> None:
+    answers = [429, 201]
+
+    def on_send(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(answers.pop(0), json={})
+
+    async with client_for(evolution("open", on_send)) as client:
+        await WhatsAppNotifier(client, make_settings(**WHATSAPP), retry_base_delay=0).send(MESSAGE)
+
+    assert answers == []
+
+
+@pytest.mark.parametrize("limited", ["connectionState", "sendText"])
+@pytest.mark.parametrize(("status", "opens"), [(429, False), (503, True)])
+async def test_whatsapp_long_wait_hands_over_at_once_and_only_an_outage_opens_the_breaker(
+    limited: str, status: int, opens: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests = 0
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr("app.utils.retry.asyncio.sleep", sleep)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        if limited in request.url.path:
+            requests += 1
+            return httpx.Response(status, headers={"Retry-After": "3600"})
+        return httpx.Response(200, json={"instance": {"state": "open"}})
+
+    async with client_for(handler) as client:
+        notifier = WhatsAppNotifier(client, make_settings(**WHATSAPP), retry_base_delay=0)
+        for _ in range(5):
+            with pytest.raises(AppError, match=rf"status {status}: retry after 3600s"):
+                await notifier.send(MESSAGE)
+        assert (requests, waits) == (5, [])  # one each: a repeat would hold the cycle and get the same answer
+        with pytest.raises(AppError, match="circuit_open" if opens else "rate_limited"):
+            await notifier.send(MESSAGE)
+
+
 async def test_whatsapp_hourly_cap_hands_over_to_the_next_channel() -> None:
     async with client_for(evolution("open", lambda request: httpx.Response(201, json={}))) as client:
         notifier = WhatsAppNotifier(client, make_settings(**WHATSAPP), retry_base_delay=0, hourly_cap=1)
         await notifier.send(MESSAGE)
-        with pytest.raises(ChannelUnavailableError, match="hourly cap"):
+        with pytest.raises(AppError, match=r"^whatsapp\.hourly_cap"):
             await notifier.send(MESSAGE)
 
 
@@ -279,7 +353,7 @@ async def test_telegram_failed_resume_fails_the_message_so_the_reserve_sends_it_
     resume = await FakeTailor().tailor(job(1), DETAILS)
     assert isinstance(resume, TailoredFile)
     async with client_for(telegram(on_call)) as client:
-        with pytest.raises(ChannelRejectedError, match="sendDocument: status 400: Bad Request"):
+        with pytest.raises(AppError, match=r"^telegram\.rejected: status 400: sendDocument: Bad Request"):
             await telegram_notifier(client).send(job_message([job(1)], tailored={job(1).key: resume}))
 
 
@@ -308,7 +382,7 @@ async def test_telegram_long_rate_limit_hands_over_to_the_next_channel() -> None
         return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 600}})
 
     async with client_for(telegram(on_call)) as client:
-        with pytest.raises(ChannelUnavailableError, match="rate limited"):
+        with pytest.raises(AppError, match=r"^telegram\.rate_limited: status 429: retry after 600s"):
             await telegram_notifier(client).send(MESSAGE)
 
     assert attempts == 1
@@ -319,7 +393,7 @@ async def test_telegram_blocked_bot_is_rejected_with_the_token_masked() -> None:
         return httpx.Response(403, json={"ok": False, "description": f"Forbidden: bot {TELEGRAM_TOKEN} was blocked"})
 
     async with client_for(telegram(on_call)) as client:
-        with pytest.raises(ChannelRejectedError, match="Forbidden") as error:
+        with pytest.raises(AppError, match=r"^telegram\.forbidden: status 403: sendMessage: Forbidden") as error:
             await telegram_notifier(client).send(MESSAGE)
 
     assert TELEGRAM_TOKEN not in str(error.value)
@@ -335,11 +409,60 @@ async def test_telegram_read_timeout_is_not_retried_and_hides_the_url() -> None:
         raise httpx.ReadTimeout(f"timed out on {request.url}", request=request)
 
     async with client_for(telegram(on_call)) as client:
-        with pytest.raises(ChannelUnavailableError) as error:
+        with pytest.raises(AppError, match=r"^telegram\.no_answer: sendMessage: ReadTimeout$") as error:
             await telegram_notifier(client).send(MESSAGE)
 
     assert attempts == 1
     assert TELEGRAM_TOKEN not in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["email", "whatsapp", "telegram"])
+@pytest.mark.parametrize(
+    ("status", "body", "opens"),
+    [
+        pytest.param(400, {}, False, id="refusal"),
+        pytest.param(500, {}, True, id="outage"),
+        pytest.param(502, [], True, id="outage-of-a-proxy"),  # JSON, but not an object
+    ],
+)
+async def test_only_an_outage_opens_the_breaker(name: str, status: int, body: object, opens: bool) -> None:
+    requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(status, json=body)
+
+    settings = make_settings(**WHATSAPP, **TELEGRAM)
+    async with client_for(handler) as client:
+        notifiers: dict[str, Notifier] = {
+            "email": EmailNotifier(client, settings, retry_base_delay=0),
+            "whatsapp": WhatsAppNotifier(client, settings, retry_base_delay=0),
+            "telegram": TelegramNotifier(client, settings, retry_base_delay=0),
+        }
+        dispatcher = Dispatcher([notifiers[name]])
+        for _ in range(5):
+            await dispatcher.deliver(MESSAGE)
+        before = requests
+        await dispatcher.deliver(MESSAGE)
+
+    assert (requests == before) is opens
+
+
+async def test_telegram_long_rate_limit_does_not_open_the_breaker() -> None:
+    requests = 0
+
+    def on_call(method: str, request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 600}})
+
+    async with client_for(telegram(on_call)) as client:
+        dispatcher = Dispatcher([telegram_notifier(client)])
+        for _ in range(6):
+            await dispatcher.deliver(MESSAGE)
+
+    assert requests == 6
 
 
 def test_request_urls_stay_out_of_the_logs_even_at_debug() -> None:
@@ -395,7 +518,14 @@ async def test_telegram_inbox_409_is_unavailable_without_the_token() -> None:
         return httpx.Response(409, json={"ok": False, "description": "Conflict"})
 
     async with client_for(telegram(on_call)) as client:
-        with pytest.raises(ChannelUnavailableError, match="409") as error:
+        with pytest.raises(AppError, match=r"^telegram\.other_instance: status 409") as error:
             await TelegramInbox(client, make_settings(**TELEGRAM)).receive()
 
     assert TELEGRAM_TOKEN not in str(error.value)
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"[]", b'{"result": 1}', b'{"result": [1]}', b'{"result": [{}]}'])
+async def test_telegram_inbox_answer_in_another_shape(body: bytes) -> None:
+    async with client_for(telegram(lambda *_: httpx.Response(200, content=body))) as client:
+        with pytest.raises(AppError, match=r"^telegram\.layout_changed: getUpdates$"):
+            await TelegramInbox(client, make_settings(**TELEGRAM)).receive()

@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from app.config.logging_config import setup_logging
 from app.config.settings import Settings
-from app.errors import ChannelUnavailableError, CircuitOpenError, SourceBlockedError, SourceUnavailableError
+from app.errors import AppError, CircuitOpenError, ErrorKind, SourceBlockedError, SourceUnavailableError
 from app.main import log_start
 from app.schemas.job import Job, JobDetails, PendingCause
 from app.schemas.resume import parse_resume
@@ -249,7 +249,7 @@ async def test_the_copy_is_named_only_when_it_went(caplog: pytest.LogCaptureFixt
     telegram, email = FakeNotifier("telegram"), FakeNotifier("email")
     dispatcher = Dispatcher([telegram, email], copy="email")
     await dispatcher.deliver(job_message([job(1)]))
-    email.fail_with = ChannelUnavailableError("quota")
+    email.fail_with = AppError("email", ErrorKind.rate_limited)
     await dispatcher.deliver(job_message([job(1)]))
 
     assert lines(caplog, "Delivered via") == [
@@ -387,7 +387,7 @@ async def test_with_a_fallback_the_cause_is_of_the_model_that_was_down(
 # --- a source down ---
 
 
-@pytest.mark.parametrize("fail_with", [None, ChannelUnavailableError("quota")], ids=["sent", "channel-down"])
+@pytest.mark.parametrize("fail_with", [None, AppError("email", ErrorKind.rate_limited)], ids=["sent", "channel-down"])
 async def test_the_source_down_alert_has_a_line_with_the_source(
     fail_with: Exception | None, caplog: pytest.LogCaptureFixture
 ) -> None:
