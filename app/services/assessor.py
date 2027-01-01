@@ -108,15 +108,13 @@ def _assessment_format(properties: dict[str, object]) -> dict[str, object]:
 # Sent only when the resume has `niveis` (BR-005): without them, no level is above what the person looks for.
 _LEVEL_RULE = """
 - "Sought levels" in the resume lists the levels of seniority the candidate looks for, which may not be the one they
-  have. From the lowest: internship, junior, mid-level (pleno), senior, management.
-  above_sought_levels: true only when the role is above every one of them. Such a job scores at most 40.
-- A role at or below a sought level, a range that includes one ("pleno a sênior", "pleno avançado a sênior") and a
-  posting that does not say its level are false: score them on their requirements. LinkedIn's "Mid-Senior level" alone
-  does not say it.
+  have. From the lowest: internship, junior, mid-level (pleno), senior, management. The level never changes the score.
+- level_above: when the role is above every sought level, the words of the job's title or description that name its
+  level, copied word for word, 1 to 4 words. Use "" when the role is at or below a sought level, when it is a range that
+  includes one ("pleno a sênior"), and when neither the title nor the description names a level.
 - "Lead", "staff", "principal" and "specialist" (especialista) count as senior only when the job's profession uses the
   word for a step of the career above mid-level (Tech Lead, Principal Engineer). Where it names a regular job or an
   area of specialization (Staff Nurse, Especialista de Atendimento), it says nothing about the level."""
-
 
 # Sent only when the resume has `registros` (BR-028): without them, the AI has no list to compare with.
 _REGISTRATION_RULE = """
@@ -270,7 +268,7 @@ class JobAssessor:
         properties = dict(_PROPERTIES)
         if resume.perfil_busca.niveis:
             self._system += _LEVEL_RULE
-            properties["above_sought_levels"] = {"type": "boolean"}
+            properties["level_above"] = {"type": "string"}
         if resume.registros:
             self._system += _REGISTRATION_RULE
             properties["missing_registration"] = {"type": "string"}
@@ -332,6 +330,13 @@ class JobAssessor:
         """The words of `text` as the model read them, without versions, so its copies match."""
         return _words(without_versions(text, self._versioned or ()))
 
+    def _above_levels(self, job: Job, details: JobDetails, level: str) -> bool:
+        """BR-005: the model named a level that the job does state and that is not one of those sought. Asked only for
+        a yes or no, it held back senior jobs from who looks for them, and jobs that state no level."""
+        named, sought = _words(level), self._resume.perfil_busca.niveis
+        stated = named in self._as_read(f"{job.title}\n{details.description}")
+        return bool(sought) and stated and not any(_words(item) in named for item in sought)
+
     def _lacks_registration(self, job: Job, details: JobDetails, missing: str) -> bool:
         """BR-028: the model named a registration that the job does ask and the resume does not show anywhere. One that
         names a software of the resume is a certification in it, which another version never makes a missing one."""
@@ -360,8 +365,7 @@ class JobAssessor:
         if assessment.english_above_resume and assessment.score > ENGLISH_MAX_SCORE:
             logger.info("Score of %s capped at %d: the job requires more English", job.key, ENGLISH_MAX_SCORE)
             assessment = assessment.model_copy(update={"score": ENGLISH_MAX_SCORE})
-        above = assessment.above_sought_levels and bool(self._resume.perfil_busca.niveis)
-        if above and assessment.score > LEVEL_MAX_SCORE:
+        if assessment.score > LEVEL_MAX_SCORE and self._above_levels(job, details, assessment.level_above):
             logger.info("Score of %s capped at %d: above every level sought", job.key, LEVEL_MAX_SCORE)
             assessment = assessment.model_copy(update={"score": LEVEL_MAX_SCORE})
         if assessment.score > REGISTRATION_MAX_SCORE and self._lacks_registration(

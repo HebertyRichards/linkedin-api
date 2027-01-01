@@ -591,16 +591,27 @@ def seeking(*levels: str) -> Resume:
 
 
 @pytest.mark.parametrize(
-    ("levels", "above", "score"),
-    [(["Júnior", "Pleno"], True, 40), (["Sênior"], False, 90), ([], True, 90)],  # no level: nothing to be above of
+    ("levels", "title", "named", "score"),
+    [
+        (["Júnior", "Pleno"], "Dev Sênior", "Sênior", 40),
+        (["Júnior", "Pleno"], "Staff Engineer", "staff", 40),
+        (["Júnior"], "Dev Pleno", "Pleno", 40),
+        (["Sênior"], "Senior Dev", "Senior", 90),  # the model named a sought level (seen with gpt-oss-20b)
+        (["Pleno"], "Dev Pleno a Sênior", "Pleno a Sênior", 90),
+        (["Júnior", "Pleno"], "Dev", "Mid-Senior level", 90),  # LinkedIn's label: the posting states no level
+        (["Júnior", "Pleno"], "Dev Sênior", "", 90),
+        (["Júnior", "Pleno"], "Dev Sênior", None, 90),  # unreadable
+        ([], "Dev Sênior", "Sênior", 90),  # no level sought: nothing to be above of
+    ],
 )
-async def test_only_a_job_above_every_sought_level_scores_at_most_40(
-    levels: list[str], above: bool, score: int
+async def test_only_a_job_that_states_a_level_above_every_sought_one_scores_at_most_40(
+    levels: list[str], title: str, named: str | None, score: int
 ) -> None:
-    content = {"score": 90, "workplace": "remote", "reasons": "Atende.", "gaps": [], "above_sought_levels": above}
+    content = {"score": 90, "workplace": "remote", "reasons": "Atende.", "gaps": [], "level_above": named}
     assessor, client = assessor_for(lambda _: reply(json.dumps(content)), seeking(*levels))
+    details = DETAILS.model_copy(update={"seniority": "Mid-Senior level"})
     async with client:
-        result = await assessor.assess(job(1), DETAILS)
+        result = await assessor.assess(job(1, title), details)
 
     assert result is not None and result.score == score
 
@@ -618,7 +629,7 @@ async def test_the_model_gets_the_level_rule_only_with_the_levels_to_compare(lev
         await assessor.assess(job(1), DETAILS)
 
     [request] = requests
-    assert ("above_sought_levels" in request) is bool(levels)
+    assert ("level_above" in request) is bool(levels)
     assert ("Sought levels" in request) is bool(levels)
     assert not levels or f"Sought levels: {', '.join(levels)}\\n" in request
     assert "specialist role scores at most 40" not in request  # a fixed list of titles, whatever was sought
