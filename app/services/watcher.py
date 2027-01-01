@@ -82,7 +82,7 @@ class _Batch:
     jobs: list[Job]
     scores: dict[str, Assessment] = field(default_factory=dict)
     tailored: dict[str, TailoredFile] = field(default_factory=dict)
-    # Not scored yet (job page or LLM down): neither sent nor marked, so a later run scores them.
+    # No score yet, or its page could not be read before sending: neither sent nor marked, a later run tries again.
     pending: tuple[Job, ...] = ()
 
 
@@ -90,7 +90,7 @@ class _Batch:
 class DigestResult:
     sent: int  # jobs scored MIN_SCORE or more, delivered
     checked: int  # jobs not seen yet: the ones of its rounds, and the ones it could not try (source or LLM down)
-    pending: int  # of those, the ones left without a score for now
+    pending: int  # of those, the ones that wait for a later run
     complete: bool = True  # every source answered and no job is pending; False leaves its sources due (BR-013)
     silent: frozenset[Source] = frozenset()  # sources that answered no search
     waiting: frozenset[Source] = frozenset()  # sources of the pending jobs
@@ -117,9 +117,7 @@ def _log_pending(pending: Sequence[tuple[Job, PendingCause]]) -> None:
         keys.setdefault(cause, []).append(job.key)
     for cause, waiting in keys.items():
         # The cause first: the daily report groups the lines by the first argument.
-        logger.warning(
-            "%s: %d job(s) not scored yet, they wait for the next run: %s", cause, len(waiting), ",".join(waiting)
-        )
+        logger.warning("%s: %d job(s) wait for the next run: %s", cause, len(waiting), ",".join(waiting))
 
 
 def _position(error: AppError, position: str) -> str:
@@ -345,7 +343,7 @@ class Watcher:
         checked = scored = 0
         pending: tuple[Job, ...] = ()
         for _ in range(MAX_DIGEST_ROUNDS):
-            group = [job for job in queue if self._can_score(job, pages)][:MAX_PER_MESSAGE]
+            group = [job for job in queue if self._can_try(job, pages)][:MAX_PER_MESSAGE]
             if not group:
                 break
             taken = {job.key for job in group}
@@ -356,7 +354,7 @@ class Watcher:
             pending += batch.pending
             if batch.jobs:
                 break
-        untried = tuple(job for job in queue if not self._can_score(job, pages))
+        untried = tuple(job for job in queue if not self._can_try(job, pages))
         _log_pending([(job, self._held_by(job, pages)) for job in untried])
         checked += len(untried)
         pending += untried
@@ -391,14 +389,27 @@ class Watcher:
         turns = {source: iter(own) for source, own in by_source.items()}
         return [next(turns[job.source]) for job in listed]
 
-    def _can_score(self, job: Job, pages: _Pages) -> bool:
-        """False: its source blocked a page in this run or the LLM is down, so opening its page would be for nothing."""
-        return self._assessor.cached(job) is not None or (
-            job.source not in pages.blocked and self._assessor.available()
+    def _needs_page(self, job: Job) -> bool:
+        """To score the job, or to build the resume of one scored without it (/vagas, or the LLM was down): that one
+        may have closed since."""
+        assessment = self._assessor.cached(job)
+        if assessment is None:
+            return True
+        return (
+            self._tailor is not None
+            and assessment.score >= MIN_SCORE
+            and self._workplaces.accepts(assessment.workplace, job.location)
+            and self._tailor.cached(job) is None
         )
 
+    def _can_try(self, job: Job, pages: _Pages) -> bool:
+        """False: its source blocked a page in this run or the LLM is down, so opening its page would be for nothing."""
+        if job.source in pages.blocked:
+            return not self._needs_page(job)
+        return self._assessor.cached(job) is not None or self._assessor.available()
+
     def _held_by(self, job: Job, pages: _Pages) -> PendingCause:
-        """Why `_can_score` is False, or why the AI gave no score."""
+        """Why `_can_try` is False, or why the AI gave no score."""
         return PendingCause.page_blocked if job.source in pages.blocked else self._assessor.failure()
 
     async def _read_every_source(
@@ -492,7 +503,8 @@ class Watcher:
         """Scores each job and keeps the ones scored MIN_SCORE or more, best first, each with its tailored resume.
 
         Low-scored, unwanted-workplace (BR-001) and closed jobs are dropped and marked as seen: they never go out.
-        A job without a score (job page or LLM down) is pending: neither sent nor marked, so the next run scores it.
+        A job without a score (job page or LLM down) is pending: neither sent nor marked, so the next run tries again.
+        So is a scored one whose page, needed for its resume, cannot be read: nothing tells if it is still open.
         With the LLM known to be down, its page is not even opened.
         A job gives up after _MAX_JOB_FAILURES only when its page keeps failing without a block or its score reply
         keeps coming as invalid JSON (BR-002), so it cannot fill every digest. The LLM down never counts.
@@ -507,7 +519,8 @@ class Watcher:
             assessment = self._assessor.cached(job)
             details = None
             cause: PendingCause | None = None
-            if assessment is None and self._can_score(job, pages):
+            needs_page = self._needs_page(job)
+            if needs_page and self._can_try(job, pages):
                 details = await self._page(job, pages)
                 if details is None:
                     if job.source not in pages.blocked:
@@ -516,9 +529,9 @@ class Watcher:
                             continue
                         cause = PendingCause.page_unavailable
                 elif details.closed:
-                    closed.add(job.key)  # no score needed: it is dropped, so no quota spent
+                    closed.add(job.key)  # no score nor resume needed: it is dropped, so no quota spent
                     continue
-                else:
+                elif assessment is None:
                     try:
                         assessment = await self._assessor.assess(job, details)
                     except UnusableReplyError as e:
@@ -527,22 +540,17 @@ class Watcher:
                             closed.add(job.key)
                             continue
                         cause = PendingCause.ai_unusable
-            if assessment is None:
+            if assessment is None or (needs_page and details is None):
                 pending.append((job, cause or self._held_by(job, pages)))
                 continue
             scores[job.key] = assessment
             if not self._workplaces.accepts(assessment.workplace, job.location):
                 unwanted.add(job.key)
             elif assessment.score >= MIN_SCORE and self._tailor is not None:
-                # The score came from the cache: the file built then, or the page to build one now.
-                resume = self._tailor.cached(job) if details is None else None
-                if resume is None and details is None:
-                    details = await self._page(job, pages)  # scored without a file (/vagas, or the LLM was down)
-                    if details is not None and details.closed:
-                        closed.add(job.key)  # closed after its score: no resume either, so no quota spent
-                        continue
-                if resume is None and details is not None:
-                    resume = await self._tailor.tailor(job, details, assessment)
+                # No page: the score and the file both came from the cache.
+                resume = (
+                    self._tailor.cached(job) if details is None else await self._tailor.tailor(job, details, assessment)
+                )
                 if resume is not None:
                     tailored[job.key] = resume
         low = {key for key, assessment in scores.items() if assessment.score < MIN_SCORE} - unwanted

@@ -47,10 +47,11 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-002: Vaga sem nota espera
 
 - **Rule:** com a IA fora, a cota esgotada ou a página da vaga indisponível, a vaga não sai nem é marcada: o próximo
-  ciclo ou resumo dá a nota. Uma página que falha 3 vezes sem bloqueio (quebrada) é desistida e marcada. Um bloqueio
-  nunca faz desistir da vaga; a partir do segundo 403, ela vai depois das outras da mesma fonte. Quando só o
-  currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado indisponível", sem anexo,
-  é só para quando nem o padrão pôde ser gerado, ou quando a vaga já tem nota e a página está fora na hora do envio.
+  ciclo ou resumo dá a nota. A vaga que já tem nota (do `/vagas`) e ainda precisa da página para o currículo também
+  espera: sem a página não dá para saber se ela encerrou. Uma página que falha 3 vezes sem bloqueio (quebrada) é
+  desistida e marcada. Um bloqueio nunca faz desistir da vaga; a partir do segundo 403, ela vai depois das outras da
+  mesma fonte. Quando só o currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado
+  indisponível", sem anexo, é só para quando nem o padrão pôde ser gerado.
   Resposta inválida (a IA respondeu, mas não com o JSON pedido) não é IA fora:
   - o 400 de JSON inválido ou cortado ganha uma nova tentativa no mesmo modelo; depois dela, ou num 200 com JSON
     inválido, a reserva responde, quando configurada;
@@ -60,9 +61,11 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
     IA fora, mesmo que venha com um pedaço de texto;
   - no currículo ajustado, na segunda nota ou na tradução, a resposta inválida nunca descarta a vaga.
 - **Why:** mandar vaga sem nota volta a encher o canal de ruído; uma página quebrada, ou uma vaga que sempre provoca
-  resposta inválida, não pode ocupar todo resumo. Um bloqueio pode ser do site inteiro, e desistir perderia vaga boa;
-  mas pode ser de uma página só, que na frente prenderia as outras da fonte a cada leitura.
-- **Enforced in:** `Watcher._assess`, `Watcher._refused_last` e `_MAX_JOB_FAILURES` em `app/services/watcher.py`;
+  resposta inválida, não pode ocupar todo resumo. Vaga encerrada não aceita candidatura, e a que ainda está aberta só
+  chega mais tarde. Um bloqueio pode ser do site inteiro, e desistir perderia vaga boa; mas pode ser de uma página só,
+  que na frente prenderia as outras da fonte a cada leitura.
+- **Enforced in:** `Watcher._assess`, `Watcher._needs_page`, `Watcher._refused_last` e `_MAX_JOB_FAILURES` em
+  `app/services/watcher.py`;
   `ChatClient` e `FallbackChat` em `app/services/llm.py`; `RESUME_DOWN` em `app/services/messages.py`.
 - **Exceptions:** none
 

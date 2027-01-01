@@ -272,10 +272,10 @@ async def test_the_pending_jobs_are_listed_by_cause(caplog: pytest.LogCaptureFix
 
     await watcher.digest_now()
 
-    assert lines(caplog, "not scored yet") == [
-        f"Page unavailable: 1 job(s) not scored yet, they wait for the next run: {job(1).key}",
-        f"AI reply unusable: 1 job(s) not scored yet, they wait for the next run: {job(2).key}",
-        f"Page blocked: 3 job(s) not scored yet, they wait for the next run: {job(4).key},{job(5).key},{job(6).key}",
+    assert lines(caplog, "wait for the next run") == [
+        f"Page unavailable: 1 job(s) wait for the next run: {job(1).key}",
+        f"AI reply unusable: 1 job(s) wait for the next run: {job(2).key}",
+        f"Page blocked: 3 job(s) wait for the next run: {job(4).key},{job(5).key},{job(6).key}",
     ]
     assert lines(caplog, "Digest done") == [
         "Digest done: 0 job(s) sent, 6 looked at, 1 scored and 5 pending of 6 not seen yet"
@@ -302,7 +302,7 @@ async def test_a_job_the_ai_did_not_score_says_quota_or_error(
 
     await make_watcher(FakeSource([[job(1)]]), [FakeNotifier("email")], assessor=assessor).digest_now()
 
-    assert [line.partition(":")[0] for line in lines(caplog, "not scored yet")] == [failure]
+    assert [line.partition(":")[0] for line in lines(caplog, "wait for the next run")] == [failure]
 
 
 class _Ok(BaseModel):

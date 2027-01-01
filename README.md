@@ -109,7 +109,7 @@ a cada ~30 min (±20%), todas as fontes ao mesmo tempo (uma tarefa asyncio cada;
   diz em qual requisição da leitura ele veio e a espera pedida pelo site (`Retry-After`), em segundos. Os logs vão para
   o stdout.
 - **O log conta o que houve com cada vaga** pela chave dela (`fonte:id`): `Delivered via telegram jobs=gupy:123` na
-  entrega e, na que ficou sem nota, a causa: `Page blocked`, `Page unavailable`, `AI quota`, `AI error` ou
+  entrega e, na que ficou para a próxima leitura, a causa: `Page blocked`, `Page unavailable`, `AI quota`, `AI error` ou
   `AI reply unusable`. Cada linha traz também o nome do serviço (`SERVICE_NAME`).
 - **`STATE_FILE` preenchida e o arquivo não existe:** um aviso no log ao subir. É normal só na primeira vez; depois de um
   deploy, quer dizer que o serviço está sem o volume.

@@ -114,7 +114,7 @@ class JobDetails(BaseModel):
 
 
 class PendingCause(StrEnum):
-    """Why a job has no score yet, as the log says it. The daily report has one line for each."""
+    """Why a job waits for the next run, as the log says it. The daily report has one line for each."""
 
     page_blocked = "Page blocked"
     page_unavailable = "Page unavailable"

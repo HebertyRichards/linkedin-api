@@ -1246,3 +1246,65 @@ async def test_a_refused_page_keeps_its_turn_among_the_other_sources() -> None:
     await watcher.list_now()
 
     assert linkedin.detail_calls == [job(2).key, job(1).key]  # both still among the 20 of the list
+
+
+@pytest.mark.parametrize("read", ["cycle", "digest_now"])
+@pytest.mark.parametrize("status", [403, 429, 500])
+async def test_a_scored_job_waits_while_its_page_cannot_be_read(read: str, status: int) -> None:
+    """Scored by /vagas, it may have closed since: unread, its page cannot tell, so the job is not sent (BR-002)."""
+    email, store = FakeNotifier("email"), SeenStore(None)
+    store.add_baseline("linkedin|python|brazil")
+    source = FakeSource([[job(1)]], details=from_status("linkedin", status))
+    assessor = FakeAssessor({}, cache={job(1).key: assessment(90)})
+    watcher = make_watcher(source, [email], store=store, assessor=assessor, tailor=FakeTailor())
+
+    await getattr(watcher, read)()
+    assert email.sent == [] and not store.is_seen(job(1).key)
+
+    source.details = DETAILS
+    await getattr(watcher, read)()
+    [sent] = email.sent
+    assert sent.keys == (job(1).key,) and len(sent.attachments) == 1
+
+
+async def test_a_scored_job_that_closed_during_the_block_never_goes_out() -> None:
+    email, store = FakeNotifier("email"), SeenStore(None)
+    source = FakeSource([[job(1)]], details=from_status("linkedin", 403))
+    assessor = FakeAssessor({}, cache={job(1).key: assessment(90)})
+    watcher = make_watcher(source, [email], store=store, assessor=assessor, tailor=FakeTailor())
+
+    held = await watcher.digest_now()
+    source.details = JobDetails(description="Vaga de Python.", closed=True)
+    await watcher.digest_now()
+
+    assert held is not None and (held.sent, held.pending, held.complete) == (0, 1, False)
+    assert email.sent == [] and store.is_seen(job(1).key)
+
+
+async def test_a_scored_job_whose_page_is_broken_is_given_up() -> None:
+    store, email = SeenStore(None), FakeNotifier("email")
+    source = FakeSource([[job(1)]], details=from_status("linkedin", 500))
+    assessor = FakeAssessor({}, cache={job(1).key: assessment(90)})
+    watcher = make_watcher(source, [email], store=store, assessor=assessor, tailor=FakeTailor())
+
+    for _ in range(5):
+        await watcher.digest_now()
+
+    assert store.is_seen(job(1).key) and email.sent == []
+    assert source.detail_calls == [job(1).key] * 3
+
+
+async def test_scored_jobs_of_a_blocked_source_take_no_round_from_the_others() -> None:
+    linkedin_jobs = [job(n) for n in range(1, 81)]
+    linkedin = FakeSource([linkedin_jobs], details=from_status("linkedin", 429))
+    gupy = FakeSource([[gupy_job(n) for n in range(1, 81)]], name="gupy")
+    scores = {gupy_job(40).key: assessment(80)}
+    assessor = FakeAssessor(scores, cache={j.key: assessment(90) for j in linkedin_jobs}, default=assessment(10))
+    email = FakeNotifier("email")
+    watcher = make_watcher(None, [email], sources=[linkedin, gupy], assessor=assessor, tailor=FakeTailor())
+
+    result = await watcher.digest_now()
+
+    assert _keys(email) == [gupy_job(40).key]
+    assert result is not None and result.pending == 80
+    assert linkedin.detail_calls == [job(1).key]

@@ -57,7 +57,7 @@ def _digest_answer(result: DigestResult | None) -> str:
         return f"Resumo pronto: {result.sent} vaga(s) com nota {MIN_SCORE}+ enviada(s)."
     if not result.checked:
         return "Resumo pronto: nenhuma vaga nova para avaliar."
-    waiting = f", {result.pending} ainda sem nota" if result.pending else ""
+    waiting = f", {result.pending} à espera da próxima leitura" if result.pending else ""
     return f"Resumo pronto: nenhuma vaga com nota {MIN_SCORE}+ entre as {result.checked} olhadas{waiting}."
 
 
