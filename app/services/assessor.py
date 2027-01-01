@@ -29,6 +29,15 @@ ENGLISH_MAX_SCORE = 50
 # A job requiring a registration or licence the resume lacks scores at most this, below MIN_SCORE (50): the person
 # cannot be hired for it.
 REGISTRATION_MAX_SCORE = 40
+# A job above every level the person looks for scores at most this, below MIN_SCORE (50).
+LEVEL_MAX_SCORE = 40
+# The same level in the spellings of a job and of a resume, as `_words` writes them.
+_SAME_LEVEL = (
+    ("estagio", "estagiario", "estagiaria", "internship", "intern"),
+    ("junior", "jr"),
+    ("pleno", "mid level", "mid"),
+    ("senior", "sr"),
+)
 _VERSION = rf"\s+v?\d+(?:\.(?:\d+|x))*\+?(?!\w|\.\w)(?!{_YEARS})"
 
 _SYSTEM_PROMPT = """You score how well a job posting fits a candidate's resume.
@@ -49,9 +58,6 @@ Rules:
 - A high score needs evidence: requirements or duties of the job that the resume shows. A posting too
   vague to compare (no requirement and no duty) is not a perfect fit for having nothing to miss: it
   scores at most 30.
-- The candidate looks for the levels in "Sought levels". A senior, lead, staff, principal or
-  specialist role scores at most 40. A range that includes a sought level ("pleno a sênior", "pleno
-  avançado a sênior", LinkedIn's "Mid-Senior level") is not a senior role: score it on its requirements.
 - workplace: "onsite" only when the job requires working at the office every day; "hybrid" when it
   mixes office and remote days; "remote" when fully remote; "unknown" when the posting does not say.
 - evidence: up to 2 pairs that back the score. "job" is a requirement or duty of the posting and "resume" is what
@@ -105,6 +111,17 @@ def _assessment_format(properties: dict[str, object]) -> dict[str, object]:
         },
     }
 
+
+# Sent only when the resume has `niveis` (BR-005): without them, no level is above what the person looks for.
+_LEVEL_RULE = """
+- "Sought levels" in the resume lists the levels of seniority the candidate looks for, which may not be the one they
+  have. From the lowest: internship, junior, mid-level (pleno), senior, management. The level never changes the score.
+- level_above: when the role is above every sought level, the words of the job's title, "Level" or description that
+  name its level, copied word for word, 1 to 4 words. Use "" when the role is at or below a sought level, when it is a
+  range that includes one ("pleno a sênior"), and when none of them names a level. LinkedIn's "Level" does not count.
+- "Lead", "staff", "principal" and "specialist" (especialista) count as senior only when the job's profession uses the
+  word for a step of the career above mid-level (Tech Lead, Principal Engineer). Where it names a regular job or an
+  area of specialization (Staff Nurse, Especialista de Atendimento), it says nothing about the level."""
 
 # Sent only when the resume has `registros` (BR-028): without them, the AI has no list to compare with.
 _REGISTRATION_RULE = """
@@ -216,6 +233,13 @@ def _words(text: str) -> str:
     return f" {' '.join(plain(re.sub(r'[^\w+#\u0300-\u036f]+', ' ', text)).split())} "
 
 
+def _level_names(level: str) -> set[str]:
+    """Every spelling of a level, as `_words` writes it: "Sênior" -> senior, sr."""
+    words = _words(level)
+    same = (names for names in _SAME_LEVEL if any(f" {name} " in words for name in names))
+    return {words, *(f" {name} " for names in same for name in names)}
+
+
 def _codes(text: str) -> set[str]:
     """What tells one registration from another: "CNH categoria B" -> cnh, b. Every word when none is in capitals."""
     codes = [word for word in re.findall(r"[^\W_]+", text) if word.isupper() or word.isdigit()]
@@ -253,11 +277,16 @@ class JobAssessor:
         no_levels = SearchProfile(niveis=[], modelos_trabalho=[])
         unproving = {"idiomas": [], "registros": (), "perfil_busca": no_levels}  # anyone may have a CNH B
         self._provable = resume.model_copy(update=unproving).prompt_text(today())
-        # BR-028: without `registros`, the AI gets the request it always did.
-        self._system = _SYSTEM_PROMPT + (_REGISTRATION_RULE if resume.registros else "")
-        self._format = _assessment_format(
-            _PROPERTIES | ({"missing_registration": {"type": "string"}} if resume.registros else {})
-        )
+        # Each rule goes only with the part of the resume it compares (BR-005, BR-028).
+        self._system = _SYSTEM_PROMPT
+        properties = dict(_PROPERTIES)
+        if resume.perfil_busca.niveis:
+            self._system += _LEVEL_RULE
+            properties["level_above"] = {"type": "string"}
+        if resume.registros:
+            self._system += _REGISTRATION_RULE
+            properties["missing_registration"] = {"type": "string"}
+        self._format = _assessment_format(properties)
         self._cache: dict[str, Assessment] = {}
 
     def available(self) -> bool:
@@ -279,6 +308,9 @@ class JobAssessor:
         if assessment.score > NO_EVIDENCE_MAX_SCORE and not self._has_evidence(job, details, assessment):
             logger.info("Score of %s capped at %d: no evidence that the resume fits", job.key, NO_EVIDENCE_MAX_SCORE)
             assessment = assessment.model_copy(update={"score": NO_EVIDENCE_MAX_SCORE})
+        if assessment.score > LEVEL_MAX_SCORE and self._above_levels(job, details, assessment.level_above):
+            logger.info("Score of %s capped at %d: above every level sought", job.key, LEVEL_MAX_SCORE)
+            assessment = assessment.model_copy(update={"score": LEVEL_MAX_SCORE})
         if len(self._cache) >= _CACHE_SIZE:
             del self._cache[next(iter(self._cache))]
         self._cache[job.key] = assessment
@@ -314,6 +346,17 @@ class JobAssessor:
     def _as_read(self, text: str) -> str:
         """The words of `text` as the model read them, without versions, so its copies match."""
         return _words(without_versions(text, self._versioned or ()))
+
+    def _above_levels(self, job: Job, details: JobDetails, level: str) -> bool:
+        """BR-005: the model named a level that the job does state and that is not one of those sought. Asked only for
+        a yes or no, it held back senior jobs from who looks for them, and jobs that state no level."""
+        sought = self._resume.perfil_busca.niveis
+        label = "" if job.source == "linkedin" else details.seniority  # LinkedIn's "Mid-Senior level" says neither
+        if not sought or _words(level) not in self._as_read(f"{job.title}\n{label}\n{details.description}"):
+            return False
+        # The title and the label too: the model may copy only the top of a range, or the level of a colleague.
+        named = _words(f"{job.title} {label} {level}")
+        return not any(name in named for item in sought for name in _level_names(item))
 
     def _lacks_registration(self, job: Job, details: JobDetails, missing: str) -> bool:
         """BR-028: the model named a registration that the job does ask and the resume does not show anywhere. One that

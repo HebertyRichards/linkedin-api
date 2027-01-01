@@ -282,6 +282,10 @@ do campo, nunca com o conteúdo.
 estão vazias. Um nome quase certo (`formação`, `projeto`) para o boot e diz como corrigir. A nota também as lê: sem
 `idiomas`, uma vaga que exige inglês conta isso como falta.
 
+`perfil_busca.niveis` são os níveis que você **procura**, não o que você tem. A vaga acima de todos eles fica com nota 40 no
+máximo e não é enviada: com `[Júnior]`, a de pleno não chega; para receber as duas, escreva `[Júnior, Pleno]`. Vazio ou
+sem a linha, nenhum nível é limitado. A linha `Watching ...`, no log do boot, mostra os níveis em uso (`sought levels`).
+
 `registros` também é opcional: registro profissional, habilitação ou treinamento que a lei exige (COREN, CRC, OAB, CNH).
 
 ```yaml
