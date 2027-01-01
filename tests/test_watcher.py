@@ -1239,6 +1239,19 @@ async def test_pages_that_always_fail_go_after_the_others(read: str, error: AppE
     assert not any(store.is_seen(key) for key in source.failing)  # they wait: never given up
 
 
+@site_error
+async def test_a_page_that_always_fails_does_not_have_its_source_read_all_day(error: AppError) -> None:
+    clock = Clock()
+    source = _Failing([job(1)], {job(1).key: error})
+    watcher = make_watcher(source, [FakeNotifier("email")], clock=clock)
+
+    for _ in range(24):  # a day of hours, one whole digest every 6
+        await watcher.digest_if_due()
+        clock.advance(minutes=60)
+
+    assert source.detail_calls == [job(1).key] * 5  # the 4 digests, and the one retry after the first failure
+
+
 async def test_a_page_that_failed_once_keeps_its_place() -> None:
     """Behind the others, a job that met a passing 403 would wait for days: a digest stops at the first good round."""
     jobs = [job(n) for n in range(1, 4)]

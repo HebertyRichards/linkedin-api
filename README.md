@@ -406,7 +406,7 @@ ainda não vista com nota 50 ou mais gera um aviso. Para parar, Ctrl+C.
 
 | Dependência | Circuit breaker | Novas tentativas |
 |---|---|---|
-| Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 403/429/999 (o 403 na página de uma vaga só não conta). Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
+| Busca do LinkedIn | Abre depois de 3 falhas, ou na hora com 403/429/999 (na página da vaga, o 403 só conta em duas vagas seguidas). Espera 5 min, dobrando até 60 min, e respeita o `Retry-After` | Nenhuma dentro do ciclo; o próximo ciclo é a nova tentativa |
 | Busca da Gupy, do Remotar, do Himalayas, do Workable, da Sólides e do InfoJobs | Igual ao do LinkedIn, abrindo na hora com 403/429; um breaker para cada | Nenhuma; o próximo ciclo é a nova tentativa. Na Sólides, uma sessão expirada é reaberta uma vez |
 | Resend | Abre depois de 5 falhas, por 60 s | 3 tentativas em erro de rede, 429 e 5xx. A `Idempotency-Key` deixa repetir sem risco de duplicar |
 | Evolution | Abre depois de 5 falhas, por 30 s | 3 tentativas, só quando a requisição não chegou a sair (erro de conexão), em 429 ou em 5xx. Timeout de leitura nunca é repetido, porque a mensagem pode ter ido. Uma resposta que pede espera maior que 30 s passa o aviso para o próximo canal |

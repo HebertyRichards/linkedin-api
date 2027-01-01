@@ -1,3 +1,5 @@
+import contextlib
+
 import httpx
 import pytest
 
@@ -179,6 +181,37 @@ async def test_one_refused_job_page_does_not_pause_the_search() -> None:
             await source.fetch_details(job(1))
         [found] = await source.fetch_recent("python", "Brazil", window_seconds=3600)
         assert found.key == job(1).key
+
+
+@pytest.mark.parametrize(
+    ("pages", "paused"),
+    [
+        pytest.param([(1, 403), (2, 403)], True, id="two-jobs-in-a-row"),
+        pytest.param([(1, 403), (1, 403), (1, 403)], False, id="always-the-same-job"),
+        pytest.param([(1, 403), (3, 404), (2, 403)], False, id="another-answer-in-between"),
+    ],
+)
+async def test_job_pages_refused_by_the_whole_site_pause_it_for_the_time_asked(
+    pages: list[tuple[int, int]], paused: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    statuses = iter(status for _, status in pages)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).startswith(SEARCH_URL):
+            return httpx.Response(200, text=card(job(1).id))
+        return httpx.Response(next(statuses), headers={"Retry-After": "1800"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = LinkedInGuestSource(client, page_delay=0)
+        for number, _ in pages:
+            with contextlib.suppress(AppError):
+                await source.fetch_details(job(number))
+        if paused:
+            with pytest.raises(AppError, match="circuit_open"):
+                await source.fetch_recent("python", "Brazil", window_seconds=3600)
+            assert "open for 1800s" in caplog.text
+        else:
+            assert len(await source.fetch_recent("python", "Brazil", window_seconds=3600)) == 1
 
 
 def test_a_closed_job_page_says_so() -> None:

@@ -94,9 +94,9 @@ class DigestResult:
     sent: int  # jobs scored MIN_SCORE or more, delivered
     checked: int  # jobs not seen yet: the ones of its rounds, and the ones it could not try (source or LLM down)
     pending: int  # of those, the ones that wait for a later run
-    complete: bool = True  # every source answered and no job is pending; False leaves its sources due (BR-013)
+    complete: bool = True  # every source answered and none is in `waiting`; False leaves its sources due (BR-013)
     silent: frozenset[Source] = frozenset()  # sources that answered no search
-    waiting: frozenset[Source] = frozenset()  # sources of the pending jobs
+    waiting: frozenset[Source] = frozenset()  # sources of the pending jobs worth a digest before the next whole one
 
 
 @dataclass
@@ -384,7 +384,10 @@ class Watcher:
             len(pending),
             len(unseen),
         )
-        waiting = frozenset(job.source for job in pending)
+        # A page that keeps failing waits for the next whole digest: alone, it would have its source read all day.
+        waiting = frozenset(
+            job.source for job in pending if self._site_errors.get(job.key, 0) < _SITE_ERRORS_TO_GO_LAST
+        )
         complete = not silent and not waiting
         return DigestResult(len(batch.jobs), checked, len(pending), complete, silent, waiting)
 

@@ -23,6 +23,8 @@ DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{id}"
 PAGE_SIZE = 10
 MAX_PAGES = 3
 _TIMEOUT_SECONDS = 10.0
+# This many jobs refused (403) with no other answer in between: the site refuses the pages, not one job.
+_REFUSED_JOBS_TO_PAUSE = 2
 _URN_PREFIX = "urn:li:jobPosting:"
 _HEADERS = {"User-Agent": "linkedin-api-job-alert/0.1", "Accept": "text/html"}
 _FIELDS = {
@@ -187,6 +189,7 @@ class LinkedInGuestSource:
         self._breaker = CircuitBreaker(
             failure_threshold=3, recovery_timeout=300.0, max_recovery_timeout=3600.0, name="linkedin"
         )
+        self._refused_jobs: set[str] = set()  # since the last job page with another answer
         self.requests = 0
 
     async def fetch_recent(self, keywords: str, location: str, *, window_seconds: int | None) -> list[Job]:
@@ -205,8 +208,8 @@ class LinkedInGuestSource:
         return jobs
 
     async def fetch_details(self, job: Job) -> JobDetails:
-        """One job page. Only a rate limit touches the breaker: a page that fails to parse, or that alone is refused
-        (403), must not stop the search itself. Who reads the pages tells a refusal of the whole site (BR-002)."""
+        """One job page. Only a block of the site touches the breaker: a page that fails to parse, or the only one
+        refused (403), must not stop the search itself (BR-002)."""
         if not self._breaker.allow():
             raise AppError(self.name, ErrorKind.circuit_open)
         self.requests += 1
@@ -214,11 +217,16 @@ class LinkedInGuestSource:
             response = await self._client.get(DETAIL_URL.format(id=job.id), headers=_HEADERS, timeout=_TIMEOUT_SECONDS)
         except httpx.HTTPError as e:
             raise unreachable(self.name, e) from e
+        if response.status_code != 403:
+            self._refused_jobs.clear()
         if response.status_code == 404:
             return _REMOVED
         if response.status_code != 200:
             error = refused(self.name, response)
-            if error.kind is ErrorKind.rate_limited:
+            if error.kind is ErrorKind.forbidden:
+                self._refused_jobs.add(job.id)  # a set: the same job refused again says nothing of the site
+            if error.kind is ErrorKind.rate_limited or len(self._refused_jobs) >= _REFUSED_JOBS_TO_PAUSE:
+                self._refused_jobs.clear()
                 self._breaker.trip(error.retry_after)
             raise error
         return parse_details(response.text)

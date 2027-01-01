@@ -54,6 +54,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   - 403, 5xx ou rede pode ser da página ou do site todo: a vaga nunca é desistida. A partir da segunda falha, ela vai
     depois das outras da mesma fonte, e sai sozinha quando passa dos 7 dias do resumo (BR-013). Duas páginas seguidas
     assim param as páginas daquela fonte na mesma leitura; uma só não segura as outras;
+  - no LinkedIn, o 403 em duas vagas diferentes, sem outra resposta entre elas, pausa também a busca; repetido numa vaga
+    só, não. Exceção: no InfoJobs e na Sólides, um 403 na página de uma vaga já pausa a fonte toda;
   - 429, 999 ou breaker aberto: as páginas da fonte param na hora, e a vaga espera no mesmo lugar.
 
   Quando só o currículo ajustado falha, a vaga sai com o currículo padrão (BR-006); "Currículo ajustado
@@ -348,7 +350,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
   - uma fonte que para de dar as páginas das vagas (BR-002) sai das rodadas seguintes, que continuam com as outras;
   - com a IA fora, nenhuma página de vaga é aberta, e as vagas esperam;
   - entre dois resumos completos, só as fontes que ficaram para trás são lidas de novo: a que não respondeu, a cada
-    ciclo até responder; a que ficou com vaga sem nota, 1 hora depois, no máximo 3 vezes;
+    ciclo até responder; a que ficou com vaga sem nota, 1 hora depois, no máximo 3 vezes. A vaga cuja página já falhou 2
+    vezes por 403, 5xx ou rede (BR-002) não pede essa leitura extra: espera o próximo resumo completo;
   - com todas as fontes ou todos os canais fora, o resumo continua pendente e roda de novo no próximo ciclo.
 - **Why:** o deploy já traz as vagas que batem com o currículo, sem esperar 6 horas: o primeiro ciclo só faz a
   baseline (BR-004), e sem o resumo no boot nada chegaria. Sete dias deixam de fora a vaga antiga, que costuma
@@ -465,7 +468,7 @@ Números que o código segue; mudar um deles é mudar uma regra.
 
 | Dependência | Breaker abre após | Fica aberto | Observação |
 |---|---|---|---|
-| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 403, 429 ou 999 abre na hora, menos o 403 na página de uma vaga (BR-002); respeita `Retry-After`, em segundos ou em data, até o limite de 60 min |
+| LinkedIn | 3 falhas | 5 min, dobrando até 60 min | 403, 429 ou 999 abre na hora; na página da vaga, o 403 só abre em duas vagas seguidas (BR-002); respeita `Retry-After`, em segundos ou em data, até o limite de 60 min |
 | Gupy, Remotar, Himalayas, Workable, Sólides, InfoJobs | 3 falhas | 5 min, dobrando até 60 min | 403 ou 429 abre na hora; 2 s entre alternativas; a consulta do BR-022 usa o breaker da Gupy; na Sólides, um erro dentro de uma resposta 200 também é falha |
 | IA | 3 falhas | 60 s, dobrando até 60 min | `Retry-After` acima de 60 s (cota) não é repetido e abre pelo tempo informado, até o limite de 60 min; rede, 429 e 5xx: até 4 tentativas; JSON inválido do modelo (200 ou 400) não é falha; erro do provedor dentro de um 200 é |
 | Resend | 5 falhas | 60 s | `Idempotency-Key` com o hash dos ids, guardada 24 h |
