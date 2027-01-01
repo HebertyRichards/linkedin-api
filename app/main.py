@@ -118,13 +118,13 @@ async def run(settings: Settings, profile: Profile) -> None:
 def main() -> None:
     try:
         settings = get_settings()
+        setup_logging(
+            settings.log_level, json_logs=settings.log_json or settings.is_production, service=settings.service_name
+        )
         # Read before anything starts: a broken resume stops the boot instead of failing every job.
         profile = load_profile(settings)
     except RuntimeError as e:
         sys.exit(str(e))
-    setup_logging(
-        settings.log_level, json_logs=settings.log_json or settings.is_production, service=settings.service_name
-    )
     try:
         asyncio.run(run(settings, profile))
     except UnknownCityError as e:

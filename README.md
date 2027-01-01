@@ -281,6 +281,19 @@ do campo, nunca com o conteúdo.
 estão vazias. Um nome quase certo (`formação`, `projeto`) para o boot e diz como corrigir. A nota também as lê: sem
 `idiomas`, uma vaga que exige inglês conta isso como falta.
 
+`registros` também é opcional: registro profissional, habilitação ou treinamento que a lei exige (COREN, CRC, OAB, CNH).
+
+```yaml
+registros:
+  - nome: COREN-SP ativo   # a IA lê só o nome
+    numero: "000000"       # sai só no PDF e nos textos, nunca vai para a IA
+  - CNH E                  # sem número, basta o nome
+```
+
+Ao preencher, liste **todos** os que você tem: a vaga que exige um que não está no currículo fica com nota 40 no máximo e
+não é enviada. Sem o campo, nada muda. Certificação de tecnologia (Java, AWS) vai em `habilidades`. Uma chave que o worker
+não conhece gera um aviso no log do boot, só com o nome dela.
+
 Há três jeitos de entregar o currículo ao worker. Use só um: `RESUME_FILE` e `RESUME_YAML` juntas param o boot.
 
 | Jeito | O que preencher | Melhor para |

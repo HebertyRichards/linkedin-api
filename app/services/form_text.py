@@ -3,11 +3,11 @@ those fields are what counts, not a PDF. Such a site has no projects field, so e
 item, labelled for what it is: a client's name for freelance work, "Projeto próprio" for a personal one. A section the
 resume does not have is left out."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from app.schemas.job import Source
-from app.schemas.resume import Project, ProjectKind, Resume, TailoredResume
+from app.schemas.resume import Project, ProjectKind, Registration, Resume, TailoredResume
 from app.services.resume_pdf import LABELS, month_label
 
 # The skills field takes up to 30, as seen on its form (not published by Gupy).
@@ -81,14 +81,20 @@ def _projects_note(resume: Resume, note: str) -> str:
     return f" ({note})" if resume.projetos else ""
 
 
+def _registrations(registrations: Sequence[Registration]) -> list[str]:
+    if not registrations:
+        return []
+    return ["REGISTROS E HABILITAÇÕES", "\n".join(item.text for item in registrations)]
+
+
 def gupy_resume(resume: Resume, tailored: TailoredResume) -> TailoredResume:
-    """Only what Gupy's ranking reads: no summary (no field for it), the skills the field takes, every project."""
-    return _every_project(resume, tailored).model_copy(
-        update={"resumo": "", "habilidades": tailored.habilidades[:MAX_SKILLS]}
-    )
+    """Only what Gupy's ranking reads: no summary (no field for it), the skills the field takes, every project. The
+    registrations open the skills, without their numbers: the ranking reads no other field they fit in."""
+    skills = dict.fromkeys([*(item.nome for item in resume.registros), *tailored.habilidades])
+    return _every_project(resume, tailored).model_copy(update={"resumo": "", "habilidades": list(skills)[:MAX_SKILLS]})
 
 
-def gupy_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
+def gupy_text(resume: Resume, tailored: TailoredResume, label: str, registrations: Sequence[Registration] = ()) -> str:
     tailored = gupy_resume(resume, tailored)
     blocks = [
         f"{label}\nTexto para colar na Gupy. A IA dela só lê Experiência e Habilidades: cada bloco abaixo é um "
@@ -96,11 +102,12 @@ def gupy_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
         *_experience(resume, tailored),
         f"HABILIDADES (as {MAX_SKILLS} primeiras, da mais ligada à vaga)",
         ", ".join(tailored.habilidades),
+        *_registrations(registrations),
     ]
     return "\n\n".join(blocks) + "\n"
 
 
-def _profile_fields(resume: Resume, tailored: TailoredResume) -> list[str]:
+def _profile_fields(resume: Resume, tailored: TailoredResume, registrations: Sequence[Registration]) -> list[str]:
     """The fields the profiles of Sólides and InfoJobs share. What an item lacks is asked for."""
     return [
         *_experience(resume, tailored),
@@ -110,25 +117,30 @@ def _profile_fields(resume: Resume, tailored: TailoredResume) -> list[str]:
             f"Período: {course.periodo} ({course.status})"
             for course in resume.formacao
         ),
+        *_registrations(registrations),
         "HABILIDADES (da mais ligada à vaga; preencha o nível de cada uma)",
         ", ".join(tailored.habilidades),
         *(["IDIOMAS", "\n".join(resume.idiomas)] if resume.idiomas else []),
     ]
 
 
-def solides_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
+def solides_text(
+    resume: Resume, tailored: TailoredResume, label: str, registrations: Sequence[Registration] = ()
+) -> str:
     tailored = _every_project(resume, tailored)
     blocks = [
         f"{label}\nTexto para colar na Sólides. Cada bloco abaixo é um item do seu perfil, que é o mesmo em todas as "
         f"vagas de lá{_projects_note(resume, 'projetos e freelances entram como Experiência')}.",
-        *_profile_fields(resume, tailored),
+        *_profile_fields(resume, tailored, registrations),
         "SOBRE MIM",
         tailored.resumo,
     ]
     return "\n\n".join(blocks) + "\n"
 
 
-def infojobs_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
+def infojobs_text(
+    resume: Resume, tailored: TailoredResume, label: str, registrations: Sequence[Registration] = ()
+) -> str:
     """The summary comes first: recruiters search by the words in it and in the experience items."""
     tailored = _every_project(resume, tailored)
     blocks = [
@@ -136,7 +148,7 @@ def infojobs_text(resume: Resume, tailored: TailoredResume, label: str) -> str:
         f"de Experiência é um item{_projects_note(resume, 'projetos e freelances incluídos')}.",
         "RESUMO PROFISSIONAL",
         tailored.resumo,
-        *_profile_fields(resume, tailored),
+        *_profile_fields(resume, tailored, registrations),
     ]
     return "\n\n".join(blocks) + "\n"
 
@@ -146,7 +158,7 @@ class Form:
     where: str  # as the message says it: "Texto para colar na Gupy"
     file_prefix: str
     content: Callable[[Resume, TailoredResume], TailoredResume]  # what the fields hold, which the second score reads
-    text: Callable[[Resume, TailoredResume, str], str]
+    text: Callable[[Resume, TailoredResume, str, Sequence[Registration]], str]
 
 
 # The sources whose application is typed into fields (BR-009, BR-026, BR-027). The others take the PDF.

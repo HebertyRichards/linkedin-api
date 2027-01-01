@@ -24,6 +24,7 @@ idioma: pt
 #   experiencia: Experiência
 #   projetos: Projetos
 #   formacao: Formação
+#   registros: Registros e habilitações   # only with `registros` filled
 #   habilidades: Habilidades
 #   idiomas: Idiomas
 #   tecnologias: Tecnologias
@@ -76,6 +77,14 @@ formacao:
     instituicao: Faculdade Exemplo
     periodo: 2022 - 2025
     status: Concluído
+
+# Optional: registrations, licences and trainings the law requires for a job. The AI reads only `nome`; `numero` goes only
+# on the PDF and on the texts to paste. Once filled, list every one you have: a job that requires one not listed scores
+# at most 40 and is not sent. A certification in a technology (Java, AWS) is a skill: it goes in `habilidades`.
+# registros:
+#   - nome: COREN-SP ativo
+#     numero: "000000"             # in quotes
+#   - CNH E                        # without a number, the name is enough
 
 # Groups are free-form: the name is only a label.
 # Any profession works: the score compares the job with `titulo`, and a job may ask for a skill in other words

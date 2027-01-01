@@ -80,8 +80,8 @@ _TRANSLATE_PROMPT = """You translate a resume, item by item, from the language "
 Return:
 - items: every id received, exactly once, with its text translated to "TO".
 - labels: the resume's section titles in "TO": resumo (summary), experiencia (experience), projetos
-  (projects), formacao (education), habilidades (skills), idiomas (languages), tecnologias (technologies),
-  atual (the end date of a current job, like "Present").
+  (projects), formacao (education), registros (professional registrations and licenses), habilidades (skills),
+  idiomas (languages), tecnologias (technologies), atual (the end date of a current job, like "Present").
 Rules:
 - Translate faithfully. Never add a fact, a technology, a number or a seniority level, and never make a
   verb stronger ("participei" never becomes "led").
@@ -280,8 +280,8 @@ def build_tailored(
 
 
 def translation_items(resume: Resume, tailored: TailoredResume) -> dict[str, str]:
-    """What a translation changes, by id. Company, institution, project and technology names, skills, dates and
-    the contact block are never sent: they stay as written."""
+    """What a translation changes, by id. Company, institution, project and technology names, skills, registrations,
+    dates and the contact block are never sent: they stay as written."""
     items = {"titulo": resume.titulo, "resumo": tailored.resumo}
     for job in tailored.experiencias:
         items[f"cargo.{job.id}"] = job.cargo
@@ -583,7 +583,7 @@ class ResumeTailor:
             if form:
                 return Attachment(
                     filename=_filename(job, form.file_prefix, "txt"),
-                    content=form.text(resume, tailored, _label(job)).encode(),
+                    content=form.text(resume, tailored, _label(job), self._contact.registros).encode(),
                     label=f"Texto para colar {form.where}: {job.title}",
                     media_type="text/plain",
                 )

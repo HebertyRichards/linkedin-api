@@ -87,7 +87,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Rule:** a IA dá a nota com estas regras, e o código aplica as que o modelo não seguiu sozinho:
   - vaga sem prova de que o currículo serve vai no máximo a 30 (código). Prova é a vaga citar pelo nome uma habilidade
     ou tecnologia do currículo, ou a IA copiar um trecho da vaga e o trecho do currículo que o atende, e os dois
-    existirem ali. Os idiomas e os níveis buscados do currículo não provam nada;
+    existirem ali. Os idiomas, os registros (BR-028) e os níveis buscados do currículo não provam nada;
   - esse limite de 30 vale só para a nota base: ela decide o envio, e o currículo ajustado é o mesmo currículo;
   - currículo sem nenhuma habilidade ou tecnologia não deixa o worker subir;
   - inglês obrigatório acima do nível do currículo limita a 50 (código): a vaga que bate em todo o resto ainda
@@ -101,6 +101,7 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
     software tem versão, e quem diz o que cada habilidade é (software, norma ou outra coisa) é a IA, numa pergunta só
     com o título e as habilidades do currículo, feita uma vez por execução. Habilidade que ela não devolve mantém o
     número; sem resposta válida, a vaga espera e nada é contado para ela (BR-002);
+  - registro ou habilitação obrigatória que falta limita a 40, só para quem preencheu `registros` (BR-028);
   - "ou" é alternativa e "e" é soma; tecnologia parecida e item desejável baixam bem menos que um requisito.
 - **Why:** sem essas regras a IA dava 100 a uma vaga de vendas de uma frase, contava versão como falta, aplicava o
   limite de sênior só às vezes e deixava passar vaga com inglês fluente para um currículo A2. Só a palavra igual não
@@ -162,13 +163,14 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 - **Why:** a IA da Gupy só lê Experiência e Habilidades, não lê o PDF e não tem campo de projetos (ADR 0008).
 - **Enforced in:** `ResumeTailor.tailor` em `app/services/tailor.py`; `gupy_resume` e `gupy_text` em
   `app/services/form_text.py`.
-- **Exceptions:** vale também para a vaga do LinkedIn que se candidata na Gupy (BR-022).
+- **Exceptions:** vale também para a vaga do LinkedIn que se candidata na Gupy (BR-022). Os registros abrem as
+  habilidades e têm um bloco com o número (BR-028).
 
 ### BR-026: Na Sólides, o texto dos campos do perfil em vez do PDF
 
 - **Rule:** vaga da Sólides leva só `Solides-<empresa>.txt`, com os campos do perfil nesta ordem: Experiência (com todo
-  projeto, no rótulo do BR-009), Formação, Habilidades (todas, da mais ligada à vaga), Idiomas e Sobre mim (o resumo
-  ajustado). O que o currículo não tem (grau da formação, nível da habilidade, data de projeto) sai como "preencha",
+  projeto, no rótulo do BR-009), Formação, Registros (BR-028), Habilidades (todas, da mais ligada à vaga), Idiomas e
+  Sobre mim (o resumo ajustado). O que o currículo não tem (grau da formação, nível da habilidade, data de projeto) sai como "preencha",
   nunca inventado; Formação ou Idiomas que o currículo não tem ficam de fora, sem o título. CPF, salário, endereço e as
   perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada contra esse texto.
 - **Why:** lá a candidatura usa um perfil único, digitado em campos, e a maioria das vagas não tem onde anexar um
@@ -181,8 +183,8 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 ### BR-027: No InfoJobs, o texto dos campos do currículo de lá em vez do PDF
 
 - **Rule:** vaga do InfoJobs leva só `InfoJobs-<empresa>.txt`, com os campos nesta ordem: Resumo profissional (o resumo
-  ajustado), Experiência (com todo projeto, no rótulo do BR-009), Formação, Habilidades (todas, da mais ligada à vaga) e
-  Idiomas. O que o currículo não tem sai como na Sólides (BR-026). Nível hierárquico, área, pretensão salarial e as
+  ajustado), Experiência (com todo projeto, no rótulo do BR-009), Formação, Registros (BR-028), Habilidades (todas, da mais
+  ligada à vaga) e Idiomas. O que o currículo não tem sai como na Sólides (BR-026). Nível hierárquico, área, pretensão salarial e as
   perguntas da vaga ficam com a pessoa. A segunda nota (BR-006) é dada contra esse texto.
 - **Why:** lá a adequação à vaga sai dos [campos do formulário](https://supportcenter.infojobs.com.br/hc/pt-br/articles/41245641295249),
   e o arquivo anexado é só um complemento. O resumo vem primeiro porque os recrutadores buscam por palavras dele e das
@@ -209,10 +211,36 @@ Cada regra diz o que vale, por quê e onde o código aplica. Mudou uma regra: es
 
 ### BR-010: O contato nunca vai para a IA
 
-- **Rule:** o bloco `contato` do currículo só é lido para imprimir o PDF; nenhum prompt o inclui.
+- **Rule:** o bloco `contato` do currículo só é lido para imprimir o PDF; nenhum prompt o inclui. O número de um
+  registro (BR-028) segue a mesma regra.
 - **Why:** dado pessoal que a nota e o ajuste não precisam (LGPD, minimização).
 - **Enforced in:** `Resume` e `Contact` separados em `app/schemas/resume.py`.
 - **Exceptions:** none
+
+### BR-028: Registros profissionais e habilitações
+
+- **Rule:** o campo opcional `registros` do YAML lista o que a lei exige para trabalhar (COREN, CRC, OAB, CNH, um
+  treinamento obrigatório), cada um com `nome` e, se quiser, `numero`.
+  - a IA lê só o nome. O número sai só no PDF e nos textos da Gupy, da Sólides e do InfoJobs. Seis dígitos ou mais no
+    `nome`, mesmo com ponto, espaço ou hífen no meio, param o boot, com o pedido de mover para `numero`;
+  - nome de seção quase certo (`registro`, `Registros`) também para o boot, como nas outras seções opcionais;
+  - vaga que exige um registro que o currículo não tem vai no máximo a 40, e por isso não sai. O código só aplica o
+    limite quando o nome que a IA devolveu está na vaga e não está em nenhuma parte do currículo. A comparação com os
+    registros é pelas siglas, categorias e números: "CNH categoria B" é a "CNH B". Na dúvida, a vaga sai;
+  - certificação em tecnologia, produto ou método nunca conta como registro que falta. Se ela cita um software do
+    currículo, o código também recusa o limite: quem tem "Java 11" continua recebendo a vaga de "Java 17";
+  - a tradução (BR-021) não recebe os registros: eles saem como foram escritos;
+  - sem o campo, ou com ele vazio, nada muda na nota, no pedido à IA, no PDF nem nos textos;
+  - chave do YAML que nada lê gera um aviso no boot, com o caminho dela (`contato.cnh`) e nunca o valor.
+- **Why:** sem COREN ou CNH E a pessoa não pode ser contratada, por mais que o resto combine, e a nota tratava isso como
+  uma lacuna qualquer. Quem não preencheu o campo pode ter o registro: o limite esconderia vagas boas sem avisar.
+- **Enforced in:** `RegistrationName`, `Registration` e `unknown_keys` em `app/schemas/resume.py`; `load_profile` em
+  `app/services/profile.py`; `_REGISTRATION_RULE`, `REGISTRATION_MAX_SCORE` e `JobAssessor._lacks_registration` em
+  `app/services/assessor.py`; `render_pdf` em `app/services/resume_pdf.py`; `_registrations` e `gupy_resume` em
+  `app/services/form_text.py`.
+- **Exceptions:** só o prompt garante que a CNH E cobre as categorias D, C e B, e que item desejável não conta. Número com
+  menos de seis dígitos no `nome` não é reconhecido. Certificação em software que o currículo não cita depende só do
+  prompt. Quem preenche o campo precisa listar tudo o que tem: o que ficar de fora conta como falta.
 
 ### BR-021: Currículo no idioma da vaga
 
@@ -494,6 +522,10 @@ O YAML de `RESUME_FILE` ou `RESUME_YAML`, sem o bloco `contato` quando vai para 
 
 **Currículo ajustado**:
 O currículo base com destaques, projetos e habilidades escolhidos e ordenados para uma vaga; vai como PDF.
+
+**Registro**:
+Registro em conselho, habilitação ou treinamento que a lei exige para um trabalho (COREN, OAB, CNH); fica em `registros`.
+_Avoid_: certificação (a de tecnologia ou método é uma habilidade)
 
 **Idioma do currículo**:
 O idioma em que o YAML foi escrito (`idioma`); o ajuste e as notas acontecem nele.

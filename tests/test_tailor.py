@@ -253,7 +253,7 @@ def test_a_project_is_labelled_for_what_it_is(kind: str, label: str) -> None:
     resume = parse_resume(RESUME_YAML.replace("tipo: freelance", f"tipo: {kind}"))
 
     for form in FORMS.values():
-        assert f"Empresa: {label}: Mapa da Feira\n" in form.text(resume, tailored(resume), "x")
+        assert f"Empresa: {label}: Mapa da Feira\n" in form.text(resume, tailored(resume), "x", ())
 
 
 def test_nothing_sent_mentions_a_section_the_resume_does_not_have(resume: Resume) -> None:
@@ -261,7 +261,7 @@ def test_nothing_sent_mentions_a_section_the_resume_does_not_have(resume: Resume
     result = tailored(resume)
 
     for form in FORMS.values():
-        text = form.text(resume, result, "x")
+        text = form.text(resume, result, "x", ())
         assert "Empresa: Padaria Modelo" in text and "HABILIDADES" in text
         assert not re.search("projeto|freelance|formação|idiomas", text, re.IGNORECASE)
         assert "\n\n\n" not in text

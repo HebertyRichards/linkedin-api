@@ -17,6 +17,7 @@ LABELS: dict[str, dict[str, str]] = {
         "experiencia": "Experiência",
         "projetos": "Projetos",
         "formacao": "Formação",
+        "registros": "Registros e habilitações",
         "habilidades": "Habilidades",
         "idiomas": "Idiomas",
         "tecnologias": "Tecnologias",
@@ -27,6 +28,7 @@ LABELS: dict[str, dict[str, str]] = {
         "experiencia": "Experience",
         "projetos": "Projects",
         "formacao": "Education",
+        "registros": "Registrations and licenses",
         "habilidades": "Skills",
         "idiomas": "Languages",
         "tecnologias": "Technologies",
@@ -37,6 +39,7 @@ LABELS: dict[str, dict[str, str]] = {
         "experiencia": "Experiencia",
         "projetos": "Proyectos",
         "formacao": "Formación",
+        "registros": "Registros y licencias",
         "habilidades": "Habilidades",
         "idiomas": "Idiomas",
         "tecnologias": "Tecnologías",
@@ -47,6 +50,7 @@ LABELS: dict[str, dict[str, str]] = {
         "experiencia": "Expérience",
         "projetos": "Projets",
         "formacao": "Formation",
+        "registros": "Inscriptions et habilitations",
         "habilidades": "Compétences",
         "idiomas": "Langues",
         "tecnologias": "Technologies",
@@ -57,6 +61,7 @@ LABELS: dict[str, dict[str, str]] = {
         "experiencia": "Berufserfahrung",
         "projetos": "Projekte",
         "formacao": "Ausbildung",
+        "registros": "Zulassungen und Lizenzen",
         "habilidades": "Kenntnisse",
         "idiomas": "Sprachen",
         "tecnologias": "Technologien",
@@ -67,6 +72,7 @@ LABELS: dict[str, dict[str, str]] = {
         "experiencia": "Esperienza",
         "projetos": "Progetti",
         "formacao": "Formazione",
+        "registros": "Iscrizioni e abilitazioni",
         "habilidades": "Competenze",
         "idiomas": "Lingue",
         "tecnologias": "Tecnologie",
@@ -135,7 +141,7 @@ def unprintable_fields(data: object, path: str = "") -> list[str]:
         return [] if printable(data) else [path]
     if isinstance(data, dict):
         items: list[tuple[object, object]] = list(data.items())
-    elif isinstance(data, list):
+    elif isinstance(data, list | tuple):
         items = list(enumerate(data))
     else:
         return []
@@ -231,6 +237,11 @@ def render_pdf(
         pdf.heading(labels["formacao"])
     for course in education:
         pdf.line_text(f"{course.curso} - {course.instituicao} | {course.periodo} ({course.status})")
+
+    if contact.registros:
+        pdf.heading(labels["registros"])
+    for registration in contact.registros:
+        pdf.line_text(registration.text)
 
     pdf.heading(labels["habilidades"])
     pdf.line_text(", ".join(resume.habilidades))
