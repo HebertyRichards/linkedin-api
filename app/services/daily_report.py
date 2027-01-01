@@ -10,7 +10,7 @@ import httpx
 from app.channels.base import Attachment, Message, Notifier
 from app.channels.email import EmailNotifier
 from app.config.settings import Channel, Settings
-from app.errors import ChannelError
+from app.errors import AppError
 from app.schemas.job import Source
 from app.services.messages import report_message
 from app.services.report_pdf import render_report, summary_lines
@@ -68,7 +68,9 @@ class DailyReport:
             for day, counts in finished:
                 try:
                     await self.notifier.send(self.message(day, counts))
-                except ChannelError as e:
+                except AppError as e:
+                    if e.service != self.notifier.name:
+                        raise
                     logger.error("Daily report not delivered: %s", e)
                     break
                 self.stats.forget(day)

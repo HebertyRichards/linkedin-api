@@ -5,9 +5,9 @@ import httpx
 
 from app.channels.base import Message
 from app.config.settings import Channel, Settings
-from app.errors import ChannelRejectedError, ChannelUnavailableError, RetryableError
+from app.errors import AppError, ErrorKind, Remedy, from_status
 from app.utils.circuit_breaker import CircuitBreaker
-from app.utils.mask import mask_email, redact
+from app.utils.mask import mask_email
 from app.utils.retry import parse_retry_after, retrying
 
 logger = logging.getLogger(__name__)
@@ -22,9 +22,9 @@ def _provider_message(response: httpx.Response) -> str:
     # The body is the only place where Resend says why (unverified domain, sender, key permission).
     try:
         message = response.json().get("message")
-    except ValueError:
+    except (ValueError, AttributeError):  # not JSON, or JSON that is not an object
         message = None
-    return redact(str(message) if message else response.text[:300])
+    return str(message) if message else response.text[:300]
 
 
 def _attachments(message: Message) -> dict[str, list[dict[str, str]]]:
@@ -52,21 +52,20 @@ class EmailNotifier:
 
     async def send(self, message: Message) -> None:
         if not self._breaker.allow():
-            raise ChannelUnavailableError("circuit open")
+            raise AppError("email", ErrorKind.circuit_open)
         try:
-            response = await retrying(
-                lambda: self._post(message), attempts=_ATTEMPTS, base_delay=self._retry_base_delay
-            )
-        except RetryableError as e:
-            self._breaker.record_failure()
-            raise ChannelUnavailableError(str(e)) from e
+            await retrying(lambda: self._post(message), attempts=_ATTEMPTS, base_delay=self._retry_base_delay)
+        except AppError as e:
+            if e.remedy is Remedy.fix:
+                self._breaker.record_success()  # Resend answered: a refusal is not an outage
+            else:
+                self._breaker.record_failure()
+            raise
 
         self._breaker.record_success()
-        if response.is_error:
-            raise ChannelRejectedError(f"status {response.status_code}: {_provider_message(response)}")
         logger.info("Email accepted for %s", mask_email(self._recipient))
 
-    async def _post(self, message: Message) -> httpx.Response:
+    async def _post(self, message: Message) -> None:
         try:
             response = await self._client.post(
                 _ENDPOINT,
@@ -86,9 +85,7 @@ class EmailNotifier:
             )
         except httpx.HTTPError as e:
             # Safe to repeat: the idempotency key makes Resend answer a repeat with the first email.
-            raise RetryableError(f"network error: {type(e).__name__}") from e
-        if response.status_code == 429 or response.status_code >= 500:
-            raise RetryableError(
-                f"status {response.status_code}", parse_retry_after(response.headers.get("retry-after"))
-            )
-        return response
+            raise AppError("email", ErrorKind.network, type(e).__name__) from e
+        if response.is_error:
+            wait = parse_retry_after(response.headers.get("retry-after"))
+            raise from_status("email", response.status_code, _provider_message(response), retry_after=wait)

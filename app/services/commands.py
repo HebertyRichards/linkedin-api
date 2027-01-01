@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from app.errors import ChannelUnavailableError
+from app.errors import AppError, Remedy
 from app.services.tailor import MIN_SCORE
 from app.services.watcher import LIST_SIZE, DigestResult, ListResult
 
@@ -95,11 +95,12 @@ class Commands:
             try:
                 for text in await self._inbox.receive():
                     await self.handle(text)
-            except ChannelUnavailableError as e:
-                logger.warning("Telegram commands: %s", e)
-                await asyncio.sleep(self._error_pause)
-            except Exception:
-                logger.exception("Telegram commands failed")
+            except Exception as e:  # one branch: a `raise` from an AppError one would end this task in silence
+                if isinstance(e, AppError) and e.service == "telegram":
+                    level = logging.ERROR if e.remedy is Remedy.fix else logging.WARNING
+                    logger.log(level, "Telegram commands: %s", e)
+                else:
+                    logger.exception("Telegram commands failed")
                 await asyncio.sleep(self._error_pause)
 
     async def handle(self, text: str) -> None:

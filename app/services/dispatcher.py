@@ -3,7 +3,7 @@ from collections.abc import Sequence
 
 from app.channels.base import Message, Notifier
 from app.config.settings import Channel
-from app.errors import ChannelRejectedError, ChannelUnavailableError
+from app.errors import AppError, Remedy, error_name
 from app.state.daily_stats import DailyStats
 
 logger = logging.getLogger(__name__)
@@ -43,20 +43,20 @@ class Dispatcher:
             if self._stats is not None:
                 self._stats.delivered(message.sent_jobs, accepted)
             return channel.name
-        logger.error("NOTIFY_FAILED jobs=%s %s", ",".join(message.keys) or "-", " ".join(failures))
+        logger.error("NOTIFY_FAILED jobs=%s %s", ",".join(message.keys) or "-", "; ".join(failures))
         return None
 
     async def _send(self, channel: Notifier, message: Message) -> str | None:
         """None when the channel accepted the message, else why it did not."""
         try:
             await channel.send(message)
-        except ChannelRejectedError as e:
-            logger.error("Channel %s rejected the message: %s", channel.name, e)
-            return f"{channel.name}=rejected({e})"
-        except ChannelUnavailableError as e:
-            logger.warning("Channel %s unavailable: %s", channel.name, e)
-            return f"{channel.name}=unavailable({e})"
-        except Exception as e:
-            logger.exception("Channel %s failed unexpectedly", channel.name)
-            return f"{channel.name}=error({type(e).__name__})"
+        except Exception as e:  # one branch: a `raise` from an AppError one would skip the fallback channel
+            if not isinstance(e, AppError) or e.service != channel.name:
+                logger.exception("Channel %s failed unexpectedly", channel.name)
+                return f"{channel.name}: {error_name(e)}"
+            if e.remedy is Remedy.fix:
+                logger.error("Channel %s rejected the message: %s", channel.name, e)
+            else:
+                logger.warning("Channel %s unavailable: %s", channel.name, e)
+            return str(e)
         return None

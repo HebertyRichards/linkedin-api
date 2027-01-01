@@ -9,9 +9,10 @@ import httpx
 import pytest
 
 from app.channels.base import Message
+from app.channels.email import EmailNotifier
 from app.config.logging_config import setup_logging
 from app.config.settings import Channel
-from app.errors import ChannelRejectedError, ChannelUnavailableError
+from app.errors import AppError, ErrorKind, from_status
 from app.schemas.job import Source
 from app.services.daily_report import DailyReport, build_report
 from app.services.dispatcher import Dispatcher
@@ -129,7 +130,7 @@ async def test_what_happens_after_midnight_counts_for_the_new_day(worker: Setup)
     assert ["0 vagas" in m.subject for m in worker.email.sent] == [True, False]
 
 
-@pytest.mark.parametrize("error", [ChannelUnavailableError("down"), ChannelRejectedError("403")])
+@pytest.mark.parametrize("error", [AppError("email", ErrorKind.network), from_status("email", 403)])
 async def test_a_failed_report_is_tried_again_every_hour_and_shows_up_as_a_failure(
     worker: Setup, error: Exception
 ) -> None:
@@ -148,6 +149,13 @@ async def test_a_failed_report_is_tried_again_every_hour_and_shows_up_as_a_failu
     worker.at(10, 27, 3, 0)
     await worker.report.tick()
     assert "1 falha" in worker.email.sent[1].subject
+
+
+async def test_an_error_of_another_service_is_not_taken_for_a_failed_email(worker: Setup) -> None:
+    worker.at(10, 26, 3, 0)
+    worker.email.fail_with = AppError("telegram", ErrorKind.network)
+    with pytest.raises(AppError):  # run() logs it as a bug, with the traceback
+        await worker.report.tick()
 
 
 async def test_a_report_is_dropped_after_7_days(worker: Setup) -> None:
@@ -199,7 +207,7 @@ async def test_the_list_leaves_the_disk_once_the_report_is_sent(worker_on_disk: 
 async def test_a_list_command_an_alert_and_a_failed_send_are_not_jobs_sent(worker: Setup) -> None:
     listing = job_message([job(1)], heading="1 vagas, todas as notas")  # /vagas
     await Dispatcher([FakeNotifier("telegram")], stats=worker.stats).deliver(listing, copy=False)
-    down = [FakeNotifier("telegram", fail_with=ChannelUnavailableError("down"))]
+    down = [FakeNotifier("telegram", fail_with=AppError("telegram", ErrorKind.network))]
     await Dispatcher(down, stats=worker.stats).deliver(job_message([job(1)]))
     up = [FakeNotifier("telegram")]
     await Dispatcher(up, stats=worker.stats).deliver(source_down_message(worker.clock(), "gupy", "alerts"))
@@ -209,7 +217,7 @@ async def test_a_list_command_an_alert_and_a_failed_send_are_not_jobs_sent(worke
 
 
 async def test_a_failed_copy_does_not_count_for_the_email(worker: Setup) -> None:
-    channels = [FakeNotifier("telegram"), FakeNotifier("email", fail_with=ChannelUnavailableError("quota"))]
+    channels = [FakeNotifier("telegram"), FakeNotifier("email", fail_with=AppError("email", ErrorKind.rate_limited))]
     await Dispatcher(channels, copy="email", stats=worker.stats).deliver(job_message([job(1)]))
 
     [day] = worker.stats.days.values()
@@ -234,6 +242,36 @@ async def test_failures_of_the_same_kind_are_one_line_per_source(worker: Setup) 
         ("Aviso", "Busca de vagas", "3", "09:00", "Job page of gupy:3 unavailable: status 500"),
         ("Aviso", "Busca de vagas", "1", "09:00", "Job page of remotar:9 unavailable: status 500"),
     ]
+
+
+async def test_two_errors_of_one_channel_are_two_lines(worker: Setup) -> None:
+    answers = [(401, "API key is invalid"), (422, "Invalid `to` field"), (401, "API key is invalid")]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status, message = answers.pop(0)
+        return httpx.Response(status, json={"message": message})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        dispatcher = Dispatcher([EmailNotifier(client, make_settings(), retry_base_delay=0)])
+        for number in (1, 2, 3):
+            await dispatcher.deliver(job_message([job(number)]))
+
+    [day] = worker.stats.days.values()
+    rows = [(count, example) for _, _, count, _, example in failure_rows(day) if example.startswith("Channel email")]
+    assert [count for count, _ in rows] == ["2", "1"]
+    assert "API key is invalid" in rows[0][1]
+    assert "Invalid `to` field" in rows[1][1]
+
+
+async def test_an_unexpected_error_of_the_catalogue_is_counted_by_its_id(worker: Setup) -> None:
+    for error in (AppError("telegram", ErrorKind.network), AppError("telegram", ErrorKind.no_answer)):
+        try:
+            raise error
+        except AppError:
+            logger.exception("%s failed", "cycle")
+
+    examples = [row[-1] for row in failure_rows(next(iter(worker.stats.days.values())))]
+    assert examples == ["cycle failed (telegram.network)", "cycle failed (telegram.no_answer)"]
 
 
 async def test_an_example_never_carries_an_email_or_a_phone(worker: Setup) -> None:

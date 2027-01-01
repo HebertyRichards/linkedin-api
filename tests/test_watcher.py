@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.errors import ChannelUnavailableError, SourceUnavailableError
+from app.errors import AppError, ErrorKind, SourceUnavailableError
 from app.schemas.job import Assessment, Job, JobDetails, Source
 from app.services.dispatcher import Dispatcher
 from app.services.messages import RESUME_DOWN, job_message
@@ -85,7 +85,7 @@ async def test_a_job_left_without_a_score_at_boot_goes_out_when_the_ai_is_back()
 
 
 async def test_a_job_no_channel_took_at_boot_goes_out_when_one_is_back() -> None:
-    email, clock = FakeNotifier("email", fail_with=ChannelUnavailableError("down")), Clock()
+    email, clock = FakeNotifier("email", fail_with=AppError("email", ErrorKind.network)), Clock()
     watcher = make_watcher(FakeSource([[job(1)]]), [email], clock=clock)
 
     await _run(watcher, clock, 1)
@@ -96,7 +96,7 @@ async def test_a_job_no_channel_took_at_boot_goes_out_when_one_is_back() -> None
 
 
 async def test_fallback_channel_delivers_when_the_primary_fails() -> None:
-    whatsapp = FakeNotifier("whatsapp", fail_with=ChannelUnavailableError("instance not connected"))
+    whatsapp = FakeNotifier("whatsapp", fail_with=AppError("whatsapp", ErrorKind.not_connected))
     email = FakeNotifier("email")
     watcher = make_watcher(FakeSource([[], [job(1)], [job(1)]]), [whatsapp, email])
 
@@ -128,7 +128,7 @@ async def test_email_gets_a_copy_of_what_the_primary_delivered() -> None:
 
 
 async def test_email_as_fallback_is_not_sent_twice() -> None:
-    telegram = FakeNotifier("telegram", fail_with=ChannelUnavailableError("down"))
+    telegram = FakeNotifier("telegram", fail_with=AppError("telegram", ErrorKind.network))
     email = FakeNotifier("email")
     message = job_message([job(1)], {})
 
@@ -139,7 +139,7 @@ async def test_email_as_fallback_is_not_sent_twice() -> None:
 
 async def test_a_failed_copy_keeps_the_message_delivered() -> None:
     telegram = FakeNotifier("telegram")
-    email = FakeNotifier("email", fail_with=ChannelUnavailableError("quota"))
+    email = FakeNotifier("email", fail_with=AppError("email", ErrorKind.rate_limited))
 
     assert await Dispatcher([telegram, email], copy="email").deliver(job_message([job(1)], {})) == "telegram"
 
@@ -182,7 +182,7 @@ async def test_a_block_stops_the_read_with_one_warning(caplog: pytest.LogCapture
 
 
 async def test_job_stays_pending_when_every_channel_fails(caplog: pytest.LogCaptureFixture) -> None:
-    email = FakeNotifier("email", fail_with=ChannelUnavailableError("circuit open"))
+    email = FakeNotifier("email", fail_with=AppError("email", ErrorKind.circuit_open))
     watcher = make_watcher(FakeSource([[], [job(1)]]), [email])
 
     await watcher.cycle()
@@ -262,7 +262,7 @@ async def test_a_source_silent_in_the_digest_and_in_the_cycle_alerts_once() -> N
 async def test_with_an_admin_the_source_down_alert_goes_only_there_and_waits_for_it() -> None:
     """BR-020: who gets the jobs does not get the technical alert, not even when the admin's email is down."""
     telegram = FakeNotifier("telegram")
-    admin = FakeNotifier("email", fail_with=ChannelUnavailableError("down"))
+    admin = FakeNotifier("email", fail_with=AppError("email", ErrorKind.network))
     clock = Clock()
     source = FakeSource([SourceUnavailableError("blocked (429)", blocked=True)])
     watcher = make_watcher(source, [telegram], clock=clock, alerts=Dispatcher([admin]))
@@ -353,7 +353,7 @@ async def test_digest_stays_due_while_one_source_is_down() -> None:
 
 
 async def test_digest_stays_due_when_delivery_fails() -> None:
-    email = FakeNotifier("email", fail_with=ChannelUnavailableError("circuit open"))
+    email = FakeNotifier("email", fail_with=AppError("email", ErrorKind.circuit_open))
     clock = Clock()
     watcher = make_watcher(FakeSource([[job(1)]]), [email], clock=clock)
 

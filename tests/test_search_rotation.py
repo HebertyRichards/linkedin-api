@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.channels.base import Message
-from app.errors import ChannelUnavailableError, SourceUnavailableError
+from app.errors import AppError, ErrorKind, SourceUnavailableError
 from app.schemas.job import Job
 from app.services.dispatcher import Dispatcher
 from app.sources.workable import WorkableSource
@@ -280,7 +280,7 @@ async def test_a_worker_killed_before_the_delivery_reads_the_same_jobs_again(tmp
 async def test_a_read_whose_jobs_reached_no_channel_does_not_count() -> None:
     clock = Clock()
     board = _Board(clock)
-    email = FakeNotifier("email", fail_with=ChannelUnavailableError("down"))
+    email = FakeNotifier("email", fail_with=AppError("email", ErrorKind.network))
     watcher = make_watcher(board, [email], clock=clock)
     await watcher.cycle()
 

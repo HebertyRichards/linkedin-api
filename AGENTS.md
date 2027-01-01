@@ -38,7 +38,8 @@ their trade-offs: [docs/adr/](docs/adr/).
 app/
   main.py                  # boot, signal handling, wiring: only calls the builders below, no rule lives here
   config/                  # settings (env validation), logging
-  errors.py                # SourceUnavailableError, RetryableError, Channel*Error
+  errors.py                # the error catalogue (ADR 0018): one class, AppError, and the ids (`service.kind`) each
+                           # channel may raise; the sources and the AI still have their own classes
   schemas/job.py           # Job, JobDetails, Assessment: the boundary for source and LLM data
   schemas/resume.py        # resume YAML without the contact block (the only part an LLM sees); Profile = resume + contact
   sources/                 # JobSource protocol + DetailsCache + linkedin_guest (public search page) +
@@ -70,9 +71,10 @@ tests/
 
 **Rules per layer:**
 - **A source** returns `list[Job]` or raises `SourceUnavailableError`. It owns its own breaker.
-- **A channel** returns when the provider accepted the message. Otherwise it raises
-  `ChannelUnavailableError` (transient) or `ChannelRejectedError` (4xx). It owns its own breaker and
+- **A channel** returns when the provider accepted the message. Otherwise it raises an `AppError` of its own,
+  from `CATALOG` (`errors.py`); a status becomes a kind only in `from_status`. It owns its own breaker and
   retries.
+- **Who catches an `AppError`** handles only the services and kinds it knows and passes the others on.
 - **The dispatcher** only orders the channels.
 - **The watcher** only decides what is new and what is marked as seen. A job is marked **only after**
   a channel accepted it.
@@ -82,7 +84,7 @@ tests/
   `sources`, BR-025). A search that already brings the description (no OR/NOT)
   subclasses `TermSearchSource` (`sources/base.py`) and writes only `_fetch_term` and `_read`.
 - **New channel:** a class with the `Notifier` shape, added to `build_channels`
-  (`channels/factory.py`). Nothing else changes.
+  (`channels/factory.py`), and its errors in `CATALOG` (`errors.py`). Nothing else changes.
 
 ## Docs
 
