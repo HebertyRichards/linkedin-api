@@ -147,6 +147,7 @@ class Assessment(BaseModel):
     reasons: str = Field(max_length=MAX_TEXT)
     gaps: tuple[str, ...] = Field(default=(), max_length=MAX_GAPS)
     english_above_resume: bool = False  # the job requires English above the resume's level
+    above_sought_levels: bool = False  # the role is above every level the person looks for
     missing_registration: str = (
         ""  # a registration or licence the job requires and the resume lacks, as the job says it
     )

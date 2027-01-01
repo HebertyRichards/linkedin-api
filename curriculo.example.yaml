@@ -31,6 +31,7 @@ idioma: pt
 #   atual: Atual
 idiomas: [Português (nativo), Inglês (B1)]
 perfil_busca:
+  # The levels you look for, not the one you have: a job above all of them is not sent. Empty: no limit.
   niveis: [Júnior, Pleno]
   modelos_trabalho: [Remoto, Híbrido]  # does not filter jobs: the WORKPLACE_* variables do
 resumo: Desenvolvedora full stack com foco em APIs Python e interfaces React.

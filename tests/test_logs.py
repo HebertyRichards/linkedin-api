@@ -128,6 +128,16 @@ def test_the_boot_says_the_workplaces_and_warns_when_the_resume_wants_on_site_jo
     assert all("WORKPLACE_ONSITE_IN" in warning for warning in warnings)
 
 
+@pytest.mark.parametrize(("levels", "shown"), [("[Júnior, Pleno]", "Júnior, Pleno"), ("[]", "any")])
+def test_the_boot_says_the_sought_levels(caplog: pytest.LogCaptureFixture, levels: str, shown: str) -> None:
+    caplog.set_level(logging.INFO, logger="app")
+
+    log_start(make_settings(), [], parse_resume(RESUME_YAML.replace("[Estágio]", levels)))
+
+    [start] = lines(caplog, "Watching")
+    assert f"sought levels: {shown};" in start
+
+
 def test_the_boot_names_the_empty_sections_without_counting_a_failure(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="app")
 

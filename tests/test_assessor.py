@@ -585,6 +585,45 @@ async def test_a_job_requiring_english_above_the_resume_scores_at_most_50(
     assert result is not None and result.score == score
 
 
+def seeking(*levels: str) -> Resume:
+    base = parse_resume(RESUME_YAML)
+    return base.model_copy(update={"perfil_busca": base.perfil_busca.model_copy(update={"niveis": list(levels)})})
+
+
+@pytest.mark.parametrize(
+    ("levels", "above", "score"),
+    [(["Júnior", "Pleno"], True, 40), (["Sênior"], False, 90), ([], True, 90)],  # no level: nothing to be above of
+)
+async def test_only_a_job_above_every_sought_level_scores_at_most_40(
+    levels: list[str], above: bool, score: int
+) -> None:
+    content = {"score": 90, "workplace": "remote", "reasons": "Atende.", "gaps": [], "above_sought_levels": above}
+    assessor, client = assessor_for(lambda _: reply(json.dumps(content)), seeking(*levels))
+    async with client:
+        result = await assessor.assess(job(1), DETAILS)
+
+    assert result is not None and result.score == score
+
+
+@pytest.mark.parametrize("levels", [["Júnior"], ["Júnior", "Pleno"], []])
+async def test_the_model_gets_the_level_rule_only_with_the_levels_to_compare(levels: list[str]) -> None:
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.dumps(json.loads(request.content), ensure_ascii=False))
+        return reply(GOOD)
+
+    assessor, client = assessor_for(handler, seeking(*levels))
+    async with client:
+        await assessor.assess(job(1), DETAILS)
+
+    [request] = requests
+    assert ("above_sought_levels" in request) is bool(levels)
+    assert ("Sought levels" in request) is bool(levels)
+    assert not levels or f"Sought levels: {', '.join(levels)}\\n" in request
+    assert "specialist role scores at most 40" not in request  # a fixed list of titles, whatever was sought
+
+
 @pytest.mark.parametrize(
     ("skill", "versioned", "asked", "sent"),
     [

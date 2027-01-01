@@ -19,6 +19,10 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
 
+def _blank_is_empty(v: object) -> object:
+    return [] if v is None else v  # `projetos:` with nothing after it
+
+
 class Highlight(_Model):
     id: str
     texto: str
@@ -86,8 +90,10 @@ class Registration(RegistrationName):
 
 
 class SearchProfile(_Model):
-    niveis: list[str]
+    niveis: list[str] = []  # the levels looked for, not the one the person has; empty limits nothing (BR-005)
     modelos_trabalho: list[str]
+
+    _blank = field_validator("niveis", mode="before")(_blank_is_empty)
 
     @property
     def wants_onsite(self) -> bool:
@@ -116,10 +122,7 @@ class Resume(_Model):
     def _lower(cls, v: object) -> object:
         return v.strip().lower() if isinstance(v, str) else v
 
-    @field_validator("idiomas", "projetos", "formacao", "registros", mode="before")
-    @classmethod
-    def _blank_is_empty(cls, v: object) -> object:
-        return [] if v is None else v  # `projetos:` with nothing after it
+    _blank = field_validator("idiomas", "projetos", "formacao", "registros", mode="before")(_blank_is_empty)
 
     @property
     def empty_sections(self) -> list[str]:
@@ -131,7 +134,7 @@ class Resume(_Model):
         lines = [
             f"Title: {self.titulo}",
             f"Resume language: {self.idioma}",
-            f"Sought levels: {', '.join(self.perfil_busca.niveis)}",
+            *([f"Sought levels: {', '.join(self.perfil_busca.niveis)}"] if self.perfil_busca.niveis else []),
             f"Languages: {', '.join(self.idiomas)}",
             *([f"Registrations: {'; '.join(item.nome for item in self.registros)}"] if self.registros else []),
             f"Summary: {self.resumo}",
@@ -253,9 +256,17 @@ def unknown_keys(text: str) -> list[str]:
 
 def _misspelt_sections(resume: Resume, data: object) -> list[str]:
     """The empty sections that an unknown key almost names ("formação", "projeto"): that key is dropped in silence."""
-    unknown = [plain(str(key)) for key in data if key not in Resume.model_fields] if isinstance(data, dict) else []
-    # 0.9 is about one letter off: "informacao" is another word.
     empty = [*resume.empty_sections, *([] if resume.registros else ["registros"])]
+    misspelt = _almost_named(empty, Resume, data)
+    if not resume.perfil_busca.niveis and isinstance(data, dict):
+        names = _almost_named(["niveis"], SearchProfile, data.get("perfil_busca"))
+        misspelt += [f"perfil_busca.{name}" for name in names]
+    return misspelt
+
+
+def _almost_named(empty: list[str], model: type[_Model], data: object) -> list[str]:
+    unknown = [plain(str(key)) for key in data if key not in model.model_fields] if isinstance(data, dict) else []
+    # 0.9 is about one letter off: "informacao" is another word.
     return [section for section in empty if get_close_matches(section, unknown, cutoff=0.9)]
 
 

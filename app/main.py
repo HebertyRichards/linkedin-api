@@ -39,13 +39,14 @@ def _stop_on_signals(stop: asyncio.Event) -> None:
 def log_start(settings: Settings, sources: list[JobSource], resume: Resume) -> None:
     logger.info(
         "Watching %d search(es) on %s in '%s' every ~%ds, 7-day digest at boot and every %dh; "
-        "workplaces: %s; channels: %s; state: %s; score: %s; admin email: %s",
+        "workplaces: %s; sought levels: %s; channels: %s; state: %s; score: %s; admin email: %s",
         len(settings.searches),
         ", ".join(source.name for source in sources),
         settings.job_location,
         settings.poll_interval_seconds,
         DIGEST_EVERY // timedelta(hours=1),
         settings.workplaces,
+        ", ".join(resume.perfil_busca.niveis) or "any",
         " -> ".join(settings.channels),
         "file" if settings.state_file else "memory only",
         f"{settings.llm_model} (resume: {settings.llm_tailor_model})"

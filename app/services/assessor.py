@@ -29,6 +29,8 @@ ENGLISH_MAX_SCORE = 50
 # A job requiring a registration or licence the resume lacks scores at most this, below MIN_SCORE (50): the person
 # cannot be hired for it.
 REGISTRATION_MAX_SCORE = 40
+# A job above every level the person looks for scores at most this, below MIN_SCORE (50).
+LEVEL_MAX_SCORE = 40
 _VERSION = rf"\s+v?\d+(?:\.(?:\d+|x))*\+?(?!\w|\.\w)(?!{_YEARS})"
 
 _SYSTEM_PROMPT = """You score how well a job posting fits a candidate's resume.
@@ -49,9 +51,6 @@ Rules:
 - A high score needs evidence: requirements or duties of the job that the resume shows. A posting too
   vague to compare (no requirement and no duty) is not a perfect fit for having nothing to miss: it
   scores at most 30.
-- The candidate looks for the levels in "Sought levels". A senior, lead, staff, principal or
-  specialist role scores at most 40. A range that includes a sought level ("pleno a sênior", "pleno
-  avançado a sênior", LinkedIn's "Mid-Senior level") is not a senior role: score it on its requirements.
 - workplace: "onsite" only when the job requires working at the office every day; "hybrid" when it
   mixes office and remote days; "remote" when fully remote; "unknown" when the posting does not say.
 - evidence: up to 2 pairs that back the score. "job" is a requirement or duty of the posting and "resume" is what
@@ -104,6 +103,19 @@ def _assessment_format(properties: dict[str, object]) -> dict[str, object]:
             },
         },
     }
+
+
+# Sent only when the resume has `niveis` (BR-005): without them, no level is above what the person looks for.
+_LEVEL_RULE = """
+- "Sought levels" in the resume lists the levels of seniority the candidate looks for, which may not be the one they
+  have. From the lowest: internship, junior, mid-level (pleno), senior, management.
+  above_sought_levels: true only when the role is above every one of them. Such a job scores at most 40.
+- A role at or below a sought level, a range that includes one ("pleno a sênior", "pleno avançado a sênior") and a
+  posting that does not say its level are false: score them on their requirements. LinkedIn's "Mid-Senior level" alone
+  does not say it.
+- "Lead", "staff", "principal" and "specialist" (especialista) count as senior only when the job's profession uses the
+  word for a step of the career above mid-level (Tech Lead, Principal Engineer). Where it names a regular job or an
+  area of specialization (Staff Nurse, Especialista de Atendimento), it says nothing about the level."""
 
 
 # Sent only when the resume has `registros` (BR-028): without them, the AI has no list to compare with.
@@ -253,11 +265,16 @@ class JobAssessor:
         no_levels = SearchProfile(niveis=[], modelos_trabalho=[])
         unproving = {"idiomas": [], "registros": (), "perfil_busca": no_levels}  # anyone may have a CNH B
         self._provable = resume.model_copy(update=unproving).prompt_text(today())
-        # BR-028: without `registros`, the AI gets the request it always did.
-        self._system = _SYSTEM_PROMPT + (_REGISTRATION_RULE if resume.registros else "")
-        self._format = _assessment_format(
-            _PROPERTIES | ({"missing_registration": {"type": "string"}} if resume.registros else {})
-        )
+        # Each rule goes only with the part of the resume it compares (BR-005, BR-028).
+        self._system = _SYSTEM_PROMPT
+        properties = dict(_PROPERTIES)
+        if resume.perfil_busca.niveis:
+            self._system += _LEVEL_RULE
+            properties["above_sought_levels"] = {"type": "boolean"}
+        if resume.registros:
+            self._system += _REGISTRATION_RULE
+            properties["missing_registration"] = {"type": "string"}
+        self._format = _assessment_format(properties)
         self._cache: dict[str, Assessment] = {}
 
     def available(self) -> bool:
@@ -343,6 +360,10 @@ class JobAssessor:
         if assessment.english_above_resume and assessment.score > ENGLISH_MAX_SCORE:
             logger.info("Score of %s capped at %d: the job requires more English", job.key, ENGLISH_MAX_SCORE)
             assessment = assessment.model_copy(update={"score": ENGLISH_MAX_SCORE})
+        above = assessment.above_sought_levels and bool(self._resume.perfil_busca.niveis)
+        if above and assessment.score > LEVEL_MAX_SCORE:
+            logger.info("Score of %s capped at %d: above every level sought", job.key, LEVEL_MAX_SCORE)
+            assessment = assessment.model_copy(update={"score": LEVEL_MAX_SCORE})
         if assessment.score > REGISTRATION_MAX_SCORE and self._lacks_registration(
             job, details, assessment.missing_registration
         ):

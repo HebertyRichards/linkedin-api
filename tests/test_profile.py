@@ -48,6 +48,23 @@ def test_an_optional_section_may_be_absent_blank_or_empty(section: str) -> None:
         assert profile.resume.empty_sections == [section]
 
 
+def _seeking(**profile: object) -> str:
+    data = yaml.safe_load(RESUME_YAML) | {"perfil_busca": {"modelos_trabalho": ["Remoto"], **profile}}
+    return yaml.safe_dump(data, allow_unicode=True)
+
+
+@pytest.mark.parametrize("text", [_seeking(), _seeking(niveis=None), _seeking(niveis=[])])
+def test_the_sought_levels_may_be_absent_blank_or_empty(text: str) -> None:
+    assert load_profile(make_settings(resume_file="", resume_yaml=text)).resume.perfil_busca.niveis == []
+
+
+@pytest.mark.parametrize("written", ["níveis", "Niveis"])
+def test_misspelt_sought_levels_stop_the_worker(written: str) -> None:
+    """Dropped in silence, every level would go out to someone who asked for one."""
+    with pytest.raises(RuntimeError, match=r"misspelt section: rename it to perfil_busca\.niveis$"):
+        load_profile(make_settings(resume_file="", resume_yaml=_seeking(**{written: ["Júnior"]})))
+
+
 @pytest.mark.parametrize(
     ("section", "written"),
     [
